@@ -653,6 +653,13 @@ func (s *ShapeIndex) Iterator() *ShapeIndexIterator {
 	return NewShapeIndexIterator(s, IteratorBegin)
 }
 
+// staleIterator returns an unpositioned iterator without applying pending updates
+// (like C++ MutableS2ShapeIndex::Iterator::InitStale).
+// Internal update methods use this instead of Iterator because s.mu is already held.
+func (s *ShapeIndex) staleIterator() *ShapeIndexIterator {
+	return &ShapeIndexIterator{index: s}
+}
+
 // Begin positions the iterator at the first cell in the index.
 func (s *ShapeIndex) Begin() *ShapeIndexIterator {
 	s.maybeApplyUpdates()
@@ -839,6 +846,13 @@ func (s *ShapeIndex) maybeApplyUpdates() {
 	s.fresh.Store(true)
 }
 
+// cellUpdates accumulates cell IDs added to or removed from cellMap during an
+// applyUpdatesInternal call, so s.cells can stay sorted for stale iterators until merged at the end.
+type cellUpdates struct {
+	added   []CellID
+	removed []CellID
+}
+
 // applyUpdatesInternal does the actual work of updating the index by applying all
 // pending additions and removals. It does *not* update the indexes status.
 func (s *ShapeIndex) applyUpdatesInternal() {
@@ -860,9 +874,12 @@ func (s *ShapeIndex) applyUpdatesInternal() {
 		s.addShapeInternal(id, allEdges, t)
 	}
 
+	var updates cellUpdates
 	for face := range 6 {
-		s.updateFaceEdges(face, allEdges[face], t)
+		s.updateFaceEdges(face, allEdges[face], t, &updates)
 	}
+
+	s.cells = mergeCellIDs(s.cells, updates.removed, updates.added)
 
 	s.pendingRemovals = s.pendingRemovals[:0]
 	s.pendingAdditionsPos = s.nextID
@@ -930,7 +947,7 @@ func (s *ShapeIndex) addFaceEdge(fe faceEdge, allEdges [][]faceEdge) {
 
 // updateFaceEdges adds or removes the various edges from the index.
 // An edge is added if shapes[id] is not nil, and removed otherwise.
-func (s *ShapeIndex) updateFaceEdges(face int, faceEdges []faceEdge, t *tracker) {
+func (s *ShapeIndex) updateFaceEdges(face int, faceEdges []faceEdge, t *tracker, u *cellUpdates) {
 	numEdges := len(faceEdges)
 	if numEdges == 0 && len(t.shapeIDs) == 0 {
 		return
@@ -965,16 +982,16 @@ func (s *ShapeIndex) updateFaceEdges(face int, faceEdges []faceEdge, t *tracker)
 			// can save a lot of work by starting directly with that cell, but if we
 			// are in the interior of at least one shape then we need to create
 			// index entries for the cells we are skipping over.
-			s.skipCellRange(faceID.RangeMin(), shrunkID.RangeMin(), t, disjointFromIndex)
+			s.skipCellRange(faceID.RangeMin(), shrunkID.RangeMin(), t, disjointFromIndex, u)
 			pcell = PaddedCellFromCellID(shrunkID, cellPadding)
-			s.updateEdges(pcell, clippedEdges, t, disjointFromIndex)
-			s.skipCellRange(shrunkID.RangeMax().Next(), faceID.RangeMax().Next(), t, disjointFromIndex)
+			s.updateEdges(pcell, clippedEdges, t, disjointFromIndex, u)
+			s.skipCellRange(shrunkID.RangeMax().Next(), faceID.RangeMax().Next(), t, disjointFromIndex, u)
 			return
 		}
 	}
 
 	// Otherwise (no edges, or no shrinking is possible), subdivide normally.
-	s.updateEdges(pcell, clippedEdges, t, disjointFromIndex)
+	s.updateEdges(pcell, clippedEdges, t, disjointFromIndex, u)
 }
 
 // shrinkToFit shrinks the PaddedCell to fit within the given bounds.
@@ -984,7 +1001,7 @@ func (s *ShapeIndex) shrinkToFit(pcell *PaddedCell, bound r2.Rect) CellID {
 	if !s.isFirstUpdate() && shrunkID != pcell.CellID() {
 		// Don't shrink any smaller than the existing index cells, since we need
 		// to combine the new edges with those cells.
-		iter := s.Iterator()
+		iter := s.staleIterator()
 		if iter.LocateCellID(shrunkID) == Indexed {
 			shrunkID = iter.CellID()
 		}
@@ -994,7 +1011,7 @@ func (s *ShapeIndex) shrinkToFit(pcell *PaddedCell, bound r2.Rect) CellID {
 
 // skipCellRange skips over the cells in the given range, creating index cells if we are
 // currently in the interior of at least one shape.
-func (s *ShapeIndex) skipCellRange(begin, end CellID, t *tracker, disjointFromIndex bool) {
+func (s *ShapeIndex) skipCellRange(begin, end CellID, t *tracker, disjointFromIndex bool, u *cellUpdates) {
 	// If we aren't in the interior of a shape, then skipping over cells is easy.
 	if len(t.shapeIDs) == 0 {
 		return
@@ -1005,14 +1022,14 @@ func (s *ShapeIndex) skipCellRange(begin, end CellID, t *tracker, disjointFromIn
 	skipped := CellUnionFromRange(begin, end)
 	for _, cell := range skipped {
 		var clippedEdges []*clippedEdge
-		s.updateEdges(PaddedCellFromCellID(cell, cellPadding), clippedEdges, t, disjointFromIndex)
+		s.updateEdges(PaddedCellFromCellID(cell, cellPadding), clippedEdges, t, disjointFromIndex, u)
 	}
 }
 
 // updateEdges adds or removes the given edges whose bounding boxes intersect a
 // given cell. disjointFromIndex is an optimization hint indicating that cellMap
 // does not contain any entries that overlap the given cell.
-func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tracker, disjointFromIndex bool) {
+func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tracker, disjointFromIndex bool, u *cellUpdates) {
 	// This function is recursive with a maximum recursion depth of 30 (MaxLevel).
 
 	// Incremental updates are handled as follows. All edges being added or
@@ -1038,7 +1055,7 @@ func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tra
 		// There may be existing index cells contained inside pcell. If we
 		// encounter such a cell, we need to combine the edges being updated with
 		// the existing cell contents by absorbing the cell.
-		iter := s.Iterator()
+		iter := s.staleIterator()
 		r := iter.LocateCellID(pcell.id)
 		switch r {
 		case Disjoint:
@@ -1046,7 +1063,7 @@ func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tra
 		case Indexed:
 			// Absorb the index cell by transferring its contents to edges and
 			// deleting it. We also start tracking the interior of any new shapes.
-			edges = s.absorbIndexCell(pcell, iter, edges, t)
+			edges = s.absorbIndexCell(pcell, iter, edges, t, u)
 			indexCellAbsorbed = true
 			disjointFromIndex = true
 		case Subdivided:
@@ -1060,7 +1077,7 @@ func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tra
 	// subdividing so that we can merge with those cells. Otherwise,
 	// makeIndexCell checks if the number of edges is small enough, and creates
 	// an index cell if possible (returning true when it does so).
-	if !disjointFromIndex || !s.makeIndexCell(pcell, edges, t) {
+	if !disjointFromIndex || !s.makeIndexCell(pcell, edges, t, u) {
 		// TODO(roberts): If it turns out to have memory problems when there
 		// are 10M+ edges in the index, look into pre-allocating space so we
 		// are not always appending.
@@ -1138,8 +1155,7 @@ func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tra
 		for pos := range 4 {
 			i, j := pcell.ChildIJ(pos)
 			if len(childEdges[i][j]) > 0 || len(t.shapeIDs) > 0 {
-				s.updateEdges(PaddedCellFromParentIJ(pcell, i, j), childEdges[i][j],
-					t, disjointFromIndex)
+				s.updateEdges(PaddedCellFromParentIJ(pcell, i, j), childEdges[i][j], t, disjointFromIndex, u)
 			}
 		}
 	}
@@ -1150,9 +1166,42 @@ func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tra
 	}
 }
 
+// mergeCellIDs returns the sorted cell IDs in old that are not in removed, plus those in added.
+// old must be sorted; removed and added are sorted in place.
+// An ID present in both removed and added represents a replaced cell and appears once.
+func mergeCellIDs(old, removed, added []CellID) []CellID {
+	if len(removed) == 0 && len(added) == 0 {
+		return old
+	}
+	if len(removed) == 0 && len(old) == 0 {
+		// First update: nothing to merge.
+		slices.Sort(added)
+		return added
+	}
+	slices.Sort(removed)
+	slices.Sort(added)
+	result := make([]CellID, 0, max(0, len(old)-len(removed)+len(added)))
+	i, j := 0, 0 // Positions in removed and added.
+	for _, id := range old {
+		for i < len(removed) && removed[i] < id {
+			i++
+		}
+		if i < len(removed) && removed[i] == id {
+			i++
+			continue
+		}
+		for j < len(added) && added[j] < id {
+			result = append(result, added[j])
+			j++
+		}
+		result = append(result, id)
+	}
+	return append(result, added[j:]...)
+}
+
 // makeIndexCell builds an indexCell from the given padded cell and set of edges and adds
 // it to the index. If the cell or edges are empty, no cell is added.
-func (s *ShapeIndex) makeIndexCell(p *PaddedCell, edges []*clippedEdge, t *tracker) bool {
+func (s *ShapeIndex) makeIndexCell(p *PaddedCell, edges []*clippedEdge, t *tracker, u *cellUpdates) bool {
 	// If the cell is empty, no index cell is needed. (In most cases this
 	// situation is detected before we get to this point, but this can happen
 	// when all shapes in a cell are removed.)
@@ -1256,7 +1305,7 @@ func (s *ShapeIndex) makeIndexCell(p *PaddedCell, edges []*clippedEdge, t *track
 
 	// Add this cell to the map.
 	s.cellMap[p.id] = cell
-	s.cells = append(s.cells, p.id)
+	u.added = append(u.added, p.id)
 
 	// Shift the tracker focus point to the exit vertex of this cell.
 	if t.isActive && len(edges) != 0 {
@@ -1377,7 +1426,7 @@ func (s *ShapeIndex) clipVAxis(edge *clippedEdge, middle r1.Interval) (a, b *cli
 //
 // It returns the new set of edges, which the caller must use in place of edges.
 // (C++ modifies the vector through a pointer; reassigning the slice parameter here would not be visible to the caller.)
-func (s *ShapeIndex) absorbIndexCell(p *PaddedCell, iter *ShapeIndexIterator, edges []*clippedEdge, t *tracker) []*clippedEdge {
+func (s *ShapeIndex) absorbIndexCell(p *PaddedCell, iter *ShapeIndexIterator, edges []*clippedEdge, t *tracker, u *cellUpdates) []*clippedEdge {
 	// When we absorb a cell, we erase all the edges that are being removed.
 	// However when we are finished with this cell, we want to restore the state
 	// of those edges (since that is how we find all the index cells that need
@@ -1487,6 +1536,7 @@ func (s *ShapeIndex) absorbIndexCell(p *PaddedCell, iter *ShapeIndexIterator, ed
 
 	// Delete this cell from the index and return the updated edge list.
 	delete(s.cellMap, p.id)
+	u.removed = append(u.removed, p.id)
 	return newEdges
 }
 

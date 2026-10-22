@@ -203,7 +203,11 @@ func quadraticValidate(t *testing.T, index *ShapeIndex) {
 	// each cell id, verify that the expected set of edges is present.
 	// "minCellID" is the first CellID that has not been validated yet.
 	minCellID := CellIDFromFace(0).ChildBeginAtLevel(MaxLevel)
-	for it := index.Iterator(); ; it.Next() {
+	it := index.Iterator()
+	if len(index.cells) != len(index.cellMap) {
+		t.Errorf("len(index.cells) = %d, want len(index.cellMap) = %d", len(index.cells), len(index.cellMap))
+	}
+	for ; ; it.Next() {
 		// Generate a list of CellIDs ("skipped cells") that cover the gap
 		// between the last cell we validated and the next cell in the index.
 		var skipped CellUnion
@@ -627,9 +631,6 @@ func TestShapeIndexRemoveBeforeBuild(t *testing.T) {
 }
 
 func TestShapeIndexUpdateAfterBuild(t *testing.T) {
-	// TODO(jmr): Updating an index that already has cells deadlocks (https://github.com/golang/geo/issues/67).
-	t.Skip("deadlocks; see https://github.com/golang/geo/issues/67")
-
 	// Enough edges in a small area that the index subdivides below the face cells, so that later updates have to combine new edges with existing index cells.
 	a := makePolyline("0:0, 0:1, 1:1, 1:0, 0:0, 0.5:0.5, 0.2:0.8, 0.8:0.2, 0.3:0.3, 0.7:0.7, 0.1:0.9, 0.9:0.1, 0.4:0.6, 0.6:0.4, 0.25:0.75")
 	b := makeLoop("0.05:0.05, 0.05:0.95, 0.95:0.95, 0.95:0.05")
@@ -654,9 +655,6 @@ func TestShapeIndexUpdateAfterBuild(t *testing.T) {
 }
 
 func TestShapeIndexSimpleUpdates(t *testing.T) {
-	// TODO(jmr): Updating an index that already has cells deadlocks (https://github.com/golang/geo/issues/67).
-	t.Skip("deadlocks; see https://github.com/golang/geo/issues/67")
-
 	// Add 5 loops one at a time, then remove them one at a time, validating the index at each step.
 	polygon := concentricLoopsPolygon(PointFromCoords(1, 0, 0), 5, 20)
 	index := NewShapeIndex()
@@ -671,9 +669,6 @@ func TestShapeIndexSimpleUpdates(t *testing.T) {
 }
 
 func TestShapeIndexAddRemoveShapeContainingTrackerOrigin(t *testing.T) {
-	// TODO(jmr): Updating an index that already has cells deadlocks (https://github.com/golang/geo/issues/67).
-	t.Skip("deadlocks; see https://github.com/golang/geo/issues/67")
-
 	// Add a shape that contains the tracker origin.
 	index := NewShapeIndex()
 	loop := RegularLoop(trackerOrigin(), s1.Angle(1)*s1.Degree, 10)
@@ -689,9 +684,6 @@ func TestShapeIndexAddRemoveShapeContainingTrackerOrigin(t *testing.T) {
 }
 
 func TestShapeIndexRandomUpdates(t *testing.T) {
-	// TODO(jmr): Updating an index that already has cells deadlocks (https://github.com/golang/geo/issues/67).
-	t.Skip("deadlocks; see https://github.com/golang/geo/issues/67")
-
 	// Ported from C++ MutableS2ShapeIndexTest.RandomUpdates, except:
 	//  - C++ sets the temporary memory budget so that at least one shape is split into multiple update batches.
 	//    Go doesn't split updates into batches.
@@ -851,5 +843,38 @@ func TestShapeIndexConstMethodsThreadSafe(t *testing.T) {
 		}
 		close(start)
 		wg.Wait()
+	}
+}
+
+func TestMergeCellIDs(t *testing.T) {
+	// mergeCellIDs only compares the IDs, so they don't need to be valid cells.
+	tests := []struct {
+		old, removed, added, want []CellID
+	}{
+		{},
+		{added: []CellID{5, 1, 3}, want: []CellID{1, 3, 5}},
+		{old: []CellID{1, 3, 5}, want: []CellID{1, 3, 5}},
+		{old: []CellID{1, 3, 5}, removed: []CellID{5, 1}, want: []CellID{3}},
+		{old: []CellID{1, 3, 5}, removed: []CellID{1, 3, 5}},
+		{old: []CellID{3, 7}, added: []CellID{9, 1, 5}, want: []CellID{1, 3, 5, 7, 9}},
+		// 3 is removed and added again (replaced); 4 replaces 5.
+		{old: []CellID{1, 3, 5, 7}, removed: []CellID{5, 3}, added: []CellID{4, 3}, want: []CellID{1, 3, 4, 7}},
+		// Replacing the last element in old.
+		{old: []CellID{1, 3}, removed: []CellID{3}, added: []CellID{3}, want: []CellID{1, 3}},
+		// Removed IDs not present in old (more removed than old).
+		{removed: []CellID{1, 2}},
+		{old: []CellID{1, 3}, removed: []CellID{2, 4, 6}, want: []CellID{1, 3}},
+		// ID in both removed and added that is not in old.
+		{old: []CellID{1, 5}, removed: []CellID{3}, added: []CellID{3}, want: []CellID{1, 3, 5}},
+		// Removing all of old while also adding new IDs.
+		{old: []CellID{1, 3, 5}, removed: []CellID{1, 3, 5}, added: []CellID{2, 4}, want: []CellID{2, 4}},
+	}
+	for _, test := range tests {
+		old := slices.Clone(test.old)
+		removed := slices.Clone(test.removed)
+		added := slices.Clone(test.added)
+		if got := mergeCellIDs(old, removed, added); !slices.Equal(got, test.want) {
+			t.Errorf("mergeCellIDs(%v, %v, %v) = %v, want %v", test.old, test.removed, test.added, got, test.want)
+		}
 	}
 }
