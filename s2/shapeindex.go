@@ -400,6 +400,9 @@ type tracker struct {
 	// Shape ids saved by saveAndClearStateBefore. The state is never saved
 	// recursively so we don't need to worry about maintaining a stack.
 	savedIDs []int32
+	// savedIsActive saves isActive so restoreStateBefore can deactivate the tracker again.
+	// This helps when added and removed shapes have no interior, even if existing shapes do.
+	savedIsActive bool
 }
 
 // newTracker returns a new tracker with the appropriate defaults.
@@ -527,6 +530,7 @@ func (t *tracker) saveAndClearStateBefore(limitShapeID int32) {
 	limit := t.lowerBound(limitShapeID)
 	t.savedIDs = append([]int32(nil), t.shapeIDs[:limit]...)
 	t.shapeIDs = t.shapeIDs[limit:]
+	t.savedIsActive = t.isActive
 }
 
 // restoreStateBefore restores the state previously saved by saveAndClearStateBefore.
@@ -535,11 +539,20 @@ func (t *tracker) restoreStateBefore(limitShapeID int32) {
 	limit := t.lowerBound(limitShapeID)
 	t.shapeIDs = append(append([]int32(nil), t.savedIDs...), t.shapeIDs[limit:]...)
 	t.savedIDs = nil
+	t.isActive = t.savedIsActive
 }
 
-// lowerBound returns the shapeID of the first entry x where x >= shapeID.
-func (t *tracker) lowerBound(shapeID int32) int32 {
-	panic("not implemented")
+// lowerBound returns the index of the first entry x in shapeIDs where x >= shapeID,
+// or len(t.shapeIDs) if none.
+func (t *tracker) lowerBound(shapeID int32) int {
+	// Match C++ by using linear search rather than binary search: shapeIDs only holds
+	// 2D shapes whose interior contains the current focus point, so it is typically tiny (0-2 entries).
+	for i, id := range t.shapeIDs {
+		if id >= shapeID {
+			return i
+		}
+	}
+	return len(t.shapeIDs)
 }
 
 // removedShape represents a set of edges from the given shape that is queued for removal.
