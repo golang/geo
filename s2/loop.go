@@ -1295,18 +1295,16 @@ func (l *Loop) decode(d *decoder) {
 	// Empty loops are explicitly allowed here: a newly created loop has zero vertices
 	// and such loops encode and decode properly.
 	nvertices := d.readUint32()
-	if nvertices > maxEncodedVertices {
-		if d.err == nil {
-			d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
-
-		}
+	if d.err != nil {
 		return
 	}
-	l.vertices = make([]Point, nvertices)
-	for i := range l.vertices {
-		l.vertices[i].X = d.readFloat64()
-		l.vertices[i].Y = d.readFloat64()
-		l.vertices[i].Z = d.readFloat64()
+	if nvertices > maxEncodedVertices {
+		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
+		return
+	}
+	l.vertices = decodePointsLossless(d, int(nvertices))
+	if d.err != nil {
+		return
 	}
 	l.index = NewShapeIndex()
 	l.originInside = d.readBool()
@@ -1383,8 +1381,7 @@ func (l *Loop) decodeCompressed(d *decoder, snapLevel int) {
 		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
 		return
 	}
-	l.vertices = make([]Point, nvertices)
-	decodePointsCompressed(d, snapLevel, l.vertices)
+	l.vertices = decodePointsCompressed(d, snapLevel, int(nvertices))
 	properties := d.readUvarint()
 
 	// Make sure values are valid before using.
