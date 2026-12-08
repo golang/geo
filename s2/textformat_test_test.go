@@ -338,10 +338,11 @@ func TestTextFormatParseRect(t *testing.T) {
 			},
 		},
 		{
+			// -180 and 180 are the same longitude, normalized to +180.
 			"-90:-180, 90:180",
 			Rect{
 				r1.Interval{Lo: -90 * float64(s1.Degree), Hi: 90 * float64(s1.Degree)},
-				s1.Interval{Lo: 180 * float64(s1.Degree), Hi: -180 * float64(s1.Degree)},
+				s1.Interval{Lo: 180 * float64(s1.Degree), Hi: 180 * float64(s1.Degree)},
 			},
 		},
 		{
