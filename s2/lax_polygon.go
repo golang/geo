@@ -211,13 +211,13 @@ func (p *LaxPolygon) ChainPosition(e int) ChainPosition {
 	// TODO(roberts): If this turns out to be performance critical in tests
 	// incorporate the maxLinearSearchLoops like in C++.
 
-	// Find the index of the first vertex of the loop following this one.
+	// Find the loop following the one containing e.
 	nextLoop := 1
 	for p.cumulativeVertices[nextLoop] <= e {
 		nextLoop++
 	}
 
-	return ChainPosition{p.cumulativeVertices[nextLoop] - p.cumulativeVertices[1], e - p.cumulativeVertices[nextLoop-1]}
+	return ChainPosition{nextLoop - 1, e - p.cumulativeVertices[nextLoop-1]}
 }
 
 // TODO(roberts): Remaining to port from C++:
