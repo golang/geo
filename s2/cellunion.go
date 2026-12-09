@@ -582,6 +582,9 @@ func (cu *CellUnion) Decode(r io.Reader) error {
 	return d.err
 }
 
+// maxEncodedCells is the maximum number of cells allowed when decoding a CellUnion.
+const maxEncodedCells = 1_000_000
+
 func (cu *CellUnion) decode(d *decoder) {
 	version := d.readInt8()
 	if d.err != nil {
@@ -595,13 +598,18 @@ func (cu *CellUnion) decode(d *decoder) {
 	if d.err != nil {
 		return
 	}
-	const maxCells = 1000000
-	if n > maxCells {
-		d.err = fmt.Errorf("too many cells (%d; max is %d)", n, maxCells)
+	if n > maxEncodedCells {
+		d.err = fmt.Errorf("too many cells (%d; max is %d)", n, maxEncodedCells)
 		return
 	}
-	*cu = make([]CellID, n)
-	for i := range *cu {
-		(*cu)[i].decode(d)
+	cells := make([]CellID, 0, min(n, maxInitialDecodeCap))
+	for range n {
+		var c CellID
+		c.decode(d)
+		if d.err != nil {
+			return
+		}
+		cells = append(cells, c)
 	}
+	*cu = cells
 }

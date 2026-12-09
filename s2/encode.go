@@ -33,6 +33,11 @@ const (
 	// encodingPolylineCompressedVersion is the current version of the
 	// compressed polyline format.
 	encodingPolylineCompressedVersion = int8(2)
+
+	// maxInitialDecodeCap caps the upfront slice capacity allocated from an untrusted length prefix during decoding.
+	// Slices grow incrementally via append as elements are read (6 KiB for Point, 2 KiB for *Loop and CellID).
+	// This bounds allocations on truncated inputs while keeping typical shapes in a single allocation.
+	maxInitialDecodeCap = 256
 )
 
 // encoder handles the specifics of encoding for S2 types.

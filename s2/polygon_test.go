@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"math"
 	"math/rand"
+	"runtime"
 	"testing"
 
 	"github.com/golang/geo/s1"
@@ -1223,6 +1224,130 @@ func TestPolygonDecodeDoesNotOverflowForLargeNLoops(t *testing.T) {
 	var p Polygon
 	if err := p.Decode(bytes.NewReader(buf.Bytes())); err == nil {
 		t.Fatalf("Decode(overflow nloops) got nil error, want non-nil")
+	}
+}
+
+func TestPolygonDecodeTruncated(t *testing.T) {
+	encodeBytes := func(t *testing.T, write func(e *encoder)) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		e := &encoder{w: &buf}
+		write(e)
+		if e.err != nil {
+			t.Fatalf("encoding test fixture failed: %v", e.err)
+		}
+		return buf.Bytes()
+	}
+
+	tests := []struct {
+		name    string
+		payload []byte
+	}{
+		{
+			name: "lossless_max_loops",
+			payload: encodeBytes(t, func(e *encoder) {
+				e.writeInt8(encodingVersion)
+				e.writeUint8(0) // owns_loops_
+				e.writeBool(false)
+				e.writeUint32(maxEncodedLoops)
+			}),
+		},
+		{
+			name: "compressed_max_loops",
+			payload: encodeBytes(t, func(e *encoder) {
+				e.writeInt8(encodingPolygonCompressedVersion)
+				e.writeUint8(MaxLevel)
+				e.writeUvarint(maxEncodedLoops)
+			}),
+		},
+		{
+			name: "compressed_truncated_after_version",
+			payload: encodeBytes(t, func(e *encoder) {
+				e.writeInt8(encodingPolygonCompressedVersion)
+			}),
+		},
+		{
+			name: "compressed_truncated_after_snap_level",
+			payload: encodeBytes(t, func(e *encoder) {
+				e.writeInt8(encodingPolygonCompressedVersion)
+				e.writeUint8(0)
+			}),
+		},
+	}
+
+	const maxAllowedAlloc = 1 << 20 // 1 MiB (unpatched allocates ~1.2 GiB)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			var p Polygon
+			err := p.Decode(bytes.NewReader(tc.payload))
+			runtime.ReadMemStats(&after)
+			if err == nil {
+				t.Fatalf("Polygon.Decode(%x) = nil, want non-nil error", tc.payload)
+			}
+			if alloc := after.TotalAlloc - before.TotalAlloc; alloc > maxAllowedAlloc {
+				t.Errorf("Polygon.Decode(%x) allocated %d bytes, want <= %d", tc.payload, alloc, maxAllowedAlloc)
+			}
+		})
+	}
+}
+
+func TestPolygonDecodeAboveInitialCap(t *testing.T) {
+	numLoops := maxInitialDecodeCap + 50
+	loops := make([]*Loop, 0, numLoops)
+	// Level 6 has 4096 cells per face; build small disjoint triangles at cell centers.
+	cid := CellIDFromFace(0).ChildBeginAtLevel(6)
+	for range numLoops {
+		loops = append(loops, LoopFromPoints(regularPoints(CellFromCellID(cid).Center(), 0.05*s1.Degree, 3)))
+		cid = cid.Next()
+	}
+	want := PolygonFromLoops(loops)
+
+	var losslessBuf bytes.Buffer
+	if err := want.Encode(&losslessBuf); err != nil {
+		t.Fatalf("Polygon.Encode() failed: %v", err)
+	}
+
+	var compressedBuf bytes.Buffer
+	e := encoder{w: &compressedBuf}
+	vs := make([]xyzFaceSiTi, 0, want.numVertices)
+	for _, l := range want.loops {
+		vs = append(vs, l.xyzFaceSiTiVertices()...)
+	}
+	want.encodeCompressed(&e, MaxLevel, vs)
+	if e.err != nil {
+		t.Fatalf("Polygon.encodeCompressed() failed: %v", e.err)
+	}
+
+	tests := []struct {
+		name    string
+		encoded []byte
+	}{
+		{name: "lossless", encoded: losslessBuf.Bytes()},
+		{name: "compressed", encoded: compressedBuf.Bytes()},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got Polygon
+			if err := got.Decode(bytes.NewReader(tc.encoded)); err != nil {
+				t.Fatalf("Polygon.Decode(%s) failed: %v", tc.name, err)
+			}
+			if got.NumLoops() != want.NumLoops() || got.NumEdges() != want.NumEdges() {
+				t.Fatalf("Polygon.Decode(%s) = %d loops (%d edges), want %d loops (%d edges)", tc.name, got.NumLoops(), got.NumEdges(), want.NumLoops(), want.NumEdges())
+			}
+			if got.hasHoles != want.hasHoles {
+				t.Errorf("Polygon.Decode(%s).hasHoles = %v, want %v", tc.name, got.hasHoles, want.hasHoles)
+			}
+			if got.RectBound() != want.RectBound() {
+				t.Errorf("Polygon.Decode(%s).RectBound() = %v, want %v", tc.name, got.RectBound(), want.RectBound())
+			}
+			for i := range want.NumLoops() {
+				if !got.Loop(i).Equal(want.Loop(i)) {
+					t.Fatalf("Polygon.Decode(%s) loop %d = %v, want %v", tc.name, i, got.Loop(i), want.Loop(i))
+				}
+			}
+		})
 	}
 }
 

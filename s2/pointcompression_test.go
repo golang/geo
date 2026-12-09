@@ -108,7 +108,7 @@ func TestPointsCompression(t *testing.T) {
 		{"loop100", makeSnappedPoints(100, MaxLevel), MaxLevel},
 		{"loop100Unsnapped", makeSnappedPoints(100, 100), MaxLevel},
 		{"loop100Mixed15", loop100Mixed15, MaxLevel},
-		{"loopAboveInitialCap", makeSnappedPoints(maxInitialDecodedVertices+50, MaxLevel), MaxLevel},
+		{"loopAboveInitialCap", makeSnappedPoints(maxInitialDecodeCap+50, MaxLevel), MaxLevel},
 	}
 
 NextTest:
@@ -311,7 +311,7 @@ func TestDecodeTruncatedMaxVerticesBoundedAlloc(t *testing.T) {
 }
 
 func TestDecodeLosslessAboveInitialCap(t *testing.T) {
-	pts := regularPoints(PointFromCoords(1, 0, 0), kmToAngle(1), maxInitialDecodedVertices+50)
+	pts := regularPoints(PointFromCoords(1, 0, 0), kmToAngle(1), maxInitialDecodeCap+50)
 
 	loop := LoopFromPoints(pts)
 	var loopBuf bytes.Buffer

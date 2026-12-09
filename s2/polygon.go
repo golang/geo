@@ -1164,11 +1164,15 @@ func (p *Polygon) decode(d *decoder) {
 		d.err = fmt.Errorf("too many loops (%d; max is %d)", nloops, maxEncodedLoops)
 		return
 	}
-	p.loops = make([]*Loop, nloops)
-	for i := range p.loops {
-		p.loops[i] = new(Loop)
-		p.loops[i].decode(d)
-		p.numVertices += len(p.loops[i].vertices)
+	p.loops = make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
+	for range nloops {
+		l := new(Loop)
+		l.decode(d)
+		if d.err != nil {
+			return
+		}
+		p.loops = append(p.loops, l)
+		p.numVertices += len(l.vertices)
 	}
 
 	p.bound.decode(d)
@@ -1181,7 +1185,9 @@ func (p *Polygon) decode(d *decoder) {
 
 func (p *Polygon) decodeCompressed(d *decoder) {
 	snapLevel := int(d.readUint8())
-
+	if d.err != nil {
+		return
+	}
 	if snapLevel > MaxLevel {
 		d.err = fmt.Errorf("snaplevel too big: %d", snapLevel)
 		return
@@ -1189,14 +1195,21 @@ func (p *Polygon) decodeCompressed(d *decoder) {
 	// Polygons with no loops are explicitly allowed here: a newly created
 	// polygon has zero loops and such polygons encode and decode properly.
 	nloops := d.readUvarint()
+	if d.err != nil {
+		return
+	}
 	if nloops > maxEncodedLoops {
 		d.err = fmt.Errorf("too many loops (%d; max is %d)", nloops, maxEncodedLoops)
 		return
 	}
-	p.loops = make([]*Loop, nloops)
-	for i := range p.loops {
-		p.loops[i] = new(Loop)
-		p.loops[i].decodeCompressed(d, snapLevel)
+	p.loops = make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
+	for range nloops {
+		l := new(Loop)
+		l.decodeCompressed(d, snapLevel)
+		if d.err != nil {
+			return
+		}
+		p.loops = append(p.loops, l)
 	}
 	p.initLoopProperties()
 }
