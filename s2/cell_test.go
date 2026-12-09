@@ -15,6 +15,9 @@
 package s2
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"math"
 	"testing"
 	"unsafe"
@@ -814,6 +817,90 @@ func TestCellMaxDistanceToCell(t *testing.T) {
 		if !float64Near(distFromMin.Angle().Radians(), distFromMax.Angle().Radians(), 1e-8) {
 			t.Errorf("min distance from antipodal cell: %v - %v.DistanceToCell(%v) = %v, max distance to cell: %v.MaxDistanceToCell(%v) = %v. difference = %v, want < %v", s1.StraightChordAngle, cell, antipodalTestCell, distFromMin, cell, testCell, distFromMax, math.Abs((distFromMin.Angle().Radians() - distFromMax.Angle().Radians())), 1e-8)
 		}
+	}
+}
+
+func TestCellDecodeInvalid(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  uint64
+	}{
+		{name: "zero", raw: 0},
+		{name: "face_6", raw: 6<<PosBits | 1},
+		{name: "face_7_all_ones", raw: math.MaxUint64},
+		{name: "invalid_lsb", raw: 0x2},
+		{name: "missing_sentinel_bit", raw: 2 << PosBits},
+	}
+
+	wantUnchanged := CellFromCellID(CellIDFromFace(0))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := CellID(tc.raw).Encode(&buf); err != nil {
+				t.Fatalf("CellID(0x%016x).Encode() failed: %v", tc.raw, err)
+			}
+
+			got := wantUnchanged
+			if err := got.Decode(&buf); err == nil {
+				t.Fatalf("Cell.Decode(0x%016x) = nil, want non-nil error", tc.raw)
+			}
+			if got != wantUnchanged {
+				t.Errorf("Cell.Decode(0x%016x) modified receiver to %v, want unchanged %v", tc.raw, got, wantUnchanged)
+			}
+		})
+	}
+}
+
+func TestCellDecodeTruncated(t *testing.T) {
+	tests := []struct {
+		name  string
+		input []byte
+	}{
+		{name: "empty", input: nil},
+		{name: "partial", input: []byte{1, 2, 3, 4}},
+	}
+
+	wantUnchanged := CellFromCellID(CellIDFromFace(0))
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := wantUnchanged
+			err := got.Decode(bytes.NewReader(tc.input))
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("Cell.Decode(%x) = %v, want io.EOF or io.ErrUnexpectedEOF", tc.input, err)
+			}
+			if got != wantUnchanged {
+				t.Errorf("Cell.Decode(%x) modified receiver to %v, want unchanged %v", tc.input, got, wantUnchanged)
+			}
+		})
+	}
+}
+
+func TestCellDecodeRoundTrip(t *testing.T) {
+	tests := []struct {
+		name string
+		id   CellID
+	}{
+		{name: "face_0", id: CellIDFromFace(0)},
+		{name: "face_5", id: CellIDFromFace(5)},
+		{name: "mid_level", id: CellIDFromFacePosLevel(3, 0x12345678, MaxLevel-4)},
+		{name: "leaf", id: CellIDFromFace(2).ChildBeginAtLevel(MaxLevel)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			want := CellFromCellID(tc.id)
+			var buf bytes.Buffer
+			if err := want.Encode(&buf); err != nil {
+				t.Fatalf("Cell.Encode(%v) failed: %v", want, err)
+			}
+			var got Cell
+			if err := got.Decode(&buf); err != nil {
+				t.Fatalf("Cell.Decode(%v) failed: %v", want, err)
+			}
+			if got != want {
+				t.Errorf("Cell.Decode(%v) = %v, want %v", want, got, want)
+			}
+		})
 	}
 }
 
