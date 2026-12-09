@@ -17,6 +17,7 @@ package s2
 import (
 	"bytes"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -46,8 +47,7 @@ func TestDecodePointsCompressedIdxOverflow(t *testing.T) {
 	}
 
 	d := &decoder{r: asByteReader(&buf)}
-	target := make([]Point, 1)
-	decodePointsCompressed(d, 0, target)
+	decodePointsCompressed(d, 0, 1)
 	if d.err == nil {
 		t.Fatalf("decodePointsCompressed(overflow idx) got nil error, want non-nil")
 	}
@@ -65,8 +65,7 @@ func TestDecodePointsCompressedNumOffCenterOverflow(t *testing.T) {
 	}
 
 	d := &decoder{r: asByteReader(&buf)}
-	target := make([]Point, 1)
-	decodePointsCompressed(d, 0, target)
+	decodePointsCompressed(d, 0, 1)
 	if d.err == nil {
 		t.Fatalf("decodePointsCompressed(overflow numOffCenter) got nil error, want non-nil")
 	}
@@ -104,6 +103,7 @@ func TestPointsCompression(t *testing.T) {
 		{"loop100", makeSnappedPoints(100, MaxLevel), MaxLevel},
 		{"loop100Unsnapped", makeSnappedPoints(100, 100), MaxLevel},
 		{"loop100Mixed15", loop100Mixed15, MaxLevel},
+		{"loopAboveInitialCap", makeSnappedPoints(maxInitialDecodedVertices+50, MaxLevel), MaxLevel},
 	}
 
 NextTest:
@@ -118,10 +118,14 @@ NextTest:
 		}
 
 		d := &decoder{r: &buf}
-		got := make([]Point, len(tt.pts))
-		decodePointsCompressed(d, tt.level, got)
+		got := decodePointsCompressed(d, tt.level, len(tt.pts))
 		if d.err != nil {
 			t.Errorf("decodePointsCompressed (%s): %v", tt.label, d.err)
+			continue
+		}
+		if len(got) != len(tt.pts) {
+			t.Errorf("decodePointsCompressed (%s): got %d points, want %d", tt.label, len(got), len(tt.pts))
+			continue
 		}
 
 		for i, want := range tt.pts {
@@ -147,5 +151,186 @@ func TestZigzag(t *testing.T) {
 		if u := zigzagEncode(tt.signed); u != tt.unsigned {
 			t.Errorf("zigzagEncode(%d) = %d, want %d", tt.signed, u, tt.unsigned)
 		}
+	}
+}
+
+func TestDecodeTruncatedMaxVerticesBoundedAlloc(t *testing.T) {
+	encodeBytes := func(write func(e *encoder)) []byte {
+		var buf bytes.Buffer
+		e := &encoder{w: &buf}
+		write(e)
+		if e.err != nil {
+			t.Fatal(e.err)
+		}
+		return buf.Bytes()
+	}
+
+	tests := []struct {
+		name    string
+		payload []byte
+		decode  func([]byte) error
+	}{
+		{
+			name: "polyline lossless",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingVersion)
+				e.writeUint32(maxEncodedVertices)
+			}),
+			decode: func(b []byte) error {
+				var p Polyline
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "polyline compressed no faces",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingPolylineCompressedVersion)
+				e.writeUint8(MaxLevel)
+				e.writeUvarint(maxEncodedVertices)
+			}),
+			decode: func(b []byte) error {
+				var p Polyline
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "polyline compressed level 0 with face run",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingPolylineCompressedVersion)
+				e.writeUint8(0)
+				e.writeUvarint(maxEncodedVertices)
+				encodeFaceRun(e, faceRun{face: 0, count: maxEncodedVertices})
+			}),
+			decode: func(b []byte) error {
+				var p Polyline
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "polyline compressed max level with face run",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingPolylineCompressedVersion)
+				e.writeUint8(MaxLevel)
+				e.writeUvarint(maxEncodedVertices)
+				encodeFaceRun(e, faceRun{face: 0, count: maxEncodedVertices})
+			}),
+			decode: func(b []byte) error {
+				var p Polyline
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "loop lossless",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingVersion)
+				e.writeUint32(maxEncodedVertices)
+			}),
+			decode: func(b []byte) error {
+				var l Loop
+				return l.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "polygon lossless",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingVersion)
+				e.writeUint8(0) // owns_loops_
+				e.writeBool(false)
+				e.writeUint32(1) // nloops
+				e.writeInt8(encodingVersion)
+				e.writeUint32(maxEncodedVertices)
+			}),
+			decode: func(b []byte) error {
+				var p Polygon
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "polygon compressed no faces",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingPolygonCompressedVersion)
+				e.writeUint8(MaxLevel)
+				e.writeUvarint(1) // nloops
+				e.writeUvarint(maxEncodedVertices)
+			}),
+			decode: func(b []byte) error {
+				var p Polygon
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "polygon compressed level 0 with face run",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingPolygonCompressedVersion)
+				e.writeUint8(0)
+				e.writeUvarint(1) // nloops
+				e.writeUvarint(maxEncodedVertices)
+				encodeFaceRun(e, faceRun{face: 0, count: maxEncodedVertices})
+			}),
+			decode: func(b []byte) error {
+				var p Polygon
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+		{
+			name: "polygon compressed max level with face run",
+			payload: encodeBytes(func(e *encoder) {
+				e.writeInt8(encodingPolygonCompressedVersion)
+				e.writeUint8(MaxLevel)
+				e.writeUvarint(1) // nloops
+				e.writeUvarint(maxEncodedVertices)
+				encodeFaceRun(e, faceRun{face: 0, count: maxEncodedVertices})
+			}),
+			decode: func(b []byte) error {
+				var p Polygon
+				return p.Decode(bytes.NewReader(b))
+			},
+		},
+	}
+
+	const maxAllowedAlloc = 1 << 20 // 1 MiB (unpatched allocates ~1.2 GiB)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err := tt.decode(tt.payload)
+			runtime.ReadMemStats(&after)
+			if err == nil {
+				t.Fatalf("Decode(%x) got nil error, want non-nil", tt.payload)
+			}
+			if alloc := after.TotalAlloc - before.TotalAlloc; alloc > maxAllowedAlloc {
+				t.Errorf("Decode(%x) allocated %d bytes, want <= %d", tt.payload, alloc, maxAllowedAlloc)
+			}
+		})
+	}
+}
+
+func TestDecodeLosslessAboveInitialCap(t *testing.T) {
+	pts := regularPoints(PointFromCoords(1, 0, 0), kmToAngle(1), maxInitialDecodedVertices+50)
+
+	loop := LoopFromPoints(pts)
+	var loopBuf bytes.Buffer
+	if err := loop.Encode(&loopBuf); err != nil {
+		t.Fatalf("Loop.Encode: %v", err)
+	}
+	var gotLoop Loop
+	if err := gotLoop.Decode(&loopBuf); err != nil {
+		t.Fatalf("Loop.Decode: %v", err)
+	}
+	if !reflect.DeepEqual(gotLoop.Vertices(), loop.Vertices()) {
+		t.Errorf("Loop round-trip vertices mismatch: got %d, want %d", gotLoop.NumVertices(), loop.NumVertices())
+	}
+
+	pl := Polyline(pts)
+	var plBuf bytes.Buffer
+	if err := pl.Encode(&plBuf); err != nil {
+		t.Fatalf("Polyline.Encode: %v", err)
+	}
+	var gotPL Polyline
+	if err := gotPL.Decode(&plBuf); err != nil {
+		t.Fatalf("Polyline.Decode: %v", err)
+	}
+	if !reflect.DeepEqual(gotPL, pl) {
+		t.Errorf("Polyline round-trip mismatch: got %d vertices, want %d", len(gotPL), len(pl))
 	}
 }

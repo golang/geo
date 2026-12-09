@@ -25,6 +25,24 @@ import (
 // On decode, this defends against malicious encodings that try and have us exceed RAM.
 const maxEncodedVertices = 50000000
 
+// maxInitialDecodedVertices caps the upfront slice capacity when decoding vertices
+// so truncated inputs cannot trigger large allocations before vertex bytes are read.
+const maxInitialDecodedVertices = 256
+
+func decodePointsLossless(d *decoder, n int) []Point {
+	points := make([]Point, 0, min(n, maxInitialDecodedVertices))
+	for range n {
+		x := d.readFloat64()
+		y := d.readFloat64()
+		z := d.readFloat64()
+		if d.err != nil {
+			return nil
+		}
+		points = append(points, Point{r3.Vector{X: x, Y: y, Z: z}})
+	}
+	return points
+}
+
 // xyzFaceSiTi represents the The XYZ and face,si,ti coordinates of a Point
 // and, if this point is equal to the center of a Cell, the level of this cell
 // (-1 otherwise). This is used for Loops and Polygons to store data in a more
@@ -215,47 +233,58 @@ func (fi *facesIterator) next() (ok bool) {
 	return true
 }
 
-func decodePointsCompressed(d *decoder, level int, target []Point) {
-	faces := decodeFaces(len(target), d)
+func decodePointsCompressed(d *decoder, level int, n int) []Point {
+	faces := decodeFaces(n, d)
+	if d.err != nil {
+		return nil
+	}
 
 	piCoder := newNthDerivativeCoder(derivativeEncodingOrder)
 	qiCoder := newNthDerivativeCoder(derivativeEncodingOrder)
 
 	iter := facesIterator{faces: faces}
-	for i := range target {
+	points := make([]Point, 0, min(n, maxInitialDecodedVertices))
+	for i := range n {
 		decodeFn := decodePointCompressed
 		if i == 0 {
 			decodeFn = decodeFirstPointFixedLength
 		}
 		pi, qi := decodeFn(d, level, piCoder, qiCoder)
-		if ok := iter.next(); !ok && d.err == nil {
-			d.err = fmt.Errorf("ran out of faces at target %d", i)
-			return
+		if d.err != nil {
+			return nil
 		}
-		target[i] = Point{facePiQitoXYZ(iter.curFace, pi, qi, level)}
+		if !iter.next() {
+			d.err = fmt.Errorf("ran out of faces at target %d", i)
+			return nil
+		}
+		points = append(points, Point{facePiQitoXYZ(iter.curFace, pi, qi, level)})
 	}
 
 	numOffCenter := d.readUvarint()
 	if d.err != nil {
-		return
+		return nil
 	}
-	if numOffCenter > uint64(len(target)) {
-		d.err = fmt.Errorf("numOffCenter = %d, should be at most len(target) = %d", numOffCenter, len(target))
-		return
+	if numOffCenter > uint64(len(points)) {
+		d.err = fmt.Errorf("numOffCenter = %d, should be at most len(target) = %d", numOffCenter, len(points))
+		return nil
 	}
 	for range numOffCenter {
 		idx := d.readUvarint()
 		if d.err != nil {
-			return
+			return nil
 		}
-		if idx >= uint64(len(target)) {
-			d.err = fmt.Errorf("off center index = %d, should be < len(target) = %d", idx, len(target))
-			return
+		if idx >= uint64(len(points)) {
+			d.err = fmt.Errorf("off center index = %d, should be < len(target) = %d", idx, len(points))
+			return nil
 		}
-		target[idx].X = d.readFloat64()
-		target[idx].Y = d.readFloat64()
-		target[idx].Z = d.readFloat64()
+		points[idx].X = d.readFloat64()
+		points[idx].Y = d.readFloat64()
+		points[idx].Z = d.readFloat64()
+		if d.err != nil {
+			return nil
+		}
 	}
+	return points
 }
 
 func decodeFirstPointFixedLength(d *decoder, level int, piCoder, qiCoder *nthDerivativeCoder) (pi, qi uint32) {
