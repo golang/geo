@@ -25,12 +25,8 @@ import (
 // On decode, this defends against malicious encodings that try and have us exceed RAM.
 const maxEncodedVertices = 50000000
 
-// maxInitialDecodedVertices caps the upfront slice capacity when decoding vertices
-// so truncated inputs cannot trigger large allocations before vertex bytes are read.
-const maxInitialDecodedVertices = 256
-
 func decodePointsLossless(d *decoder, n int) []Point {
-	points := make([]Point, 0, min(n, maxInitialDecodedVertices))
+	points := make([]Point, 0, min(n, maxInitialDecodeCap))
 	for range n {
 		v := d.readUnitPoint()
 		if d.err != nil {
@@ -241,7 +237,7 @@ func decodePointsCompressed(d *decoder, level int, n int) []Point {
 	qiCoder := newNthDerivativeCoder(derivativeEncodingOrder)
 
 	iter := facesIterator{faces: faces}
-	points := make([]Point, 0, min(n, maxInitialDecodedVertices))
+	points := make([]Point, 0, min(n, maxInitialDecodeCap))
 	for i := range n {
 		decodeFn := decodePointCompressed
 		if i == 0 {
