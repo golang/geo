@@ -1274,7 +1274,9 @@ func (l Loop) encode(e *encoder) {
 	l.bound.encode(e)
 }
 
-// Decode decodes a loop.
+// Decode decodes a loop. It rejects malformed wire data, non-unit vertex
+// coordinates, and invalid bounding rectangles; callers decoding untrusted
+// input should still call Validate for full geometric validation.
 func (l *Loop) Decode(r io.Reader) error {
 	*l = Loop{}
 	d := &decoder{r: asByteReader(r)}
@@ -1306,12 +1308,15 @@ func (l *Loop) decode(d *decoder) {
 	if d.err != nil {
 		return
 	}
-	l.index = NewShapeIndex()
 	l.originInside = d.readBool()
 	l.depth = int(d.readUint32())
 	l.bound.decode(d)
+	if d.err != nil {
+		return
+	}
 	l.subregionBound = ExpandForSubregions(l.bound)
 
+	l.index = NewShapeIndex()
 	l.index.Add(l)
 }
 

@@ -235,9 +235,11 @@ func (p *Point) decode(d *decoder) {
 		d.err = fmt.Errorf("only version %d is supported", encodingVersion)
 		return
 	}
-	p.X = d.readFloat64()
-	p.Y = d.readFloat64()
-	p.Z = d.readFloat64()
+	v := readUnitPoint(d)
+	if d.err != nil {
+		return
+	}
+	*p = v
 }
 
 // Ortho returns a unit-length vector that is orthogonal to "a".  Satisfies

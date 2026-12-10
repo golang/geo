@@ -15,7 +15,10 @@
 package s2
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"testing"
 
@@ -1840,6 +1843,134 @@ func TestLoopValidateDetectsInvalidLoops(t *testing.T) {
 		}
 		// The C++ tests also tests that the returned error message string contains
 		// a specific set of text. That part of the test is skipped here.
+	}
+}
+
+func TestLoopDecodeRejectsNonUnitVertices(t *testing.T) {
+	src := &Loop{
+		vertices: []Point{
+			PointFromCoords(1, 0, 0),
+			PointFromCoords(0, 1, 0),
+			{r3.Vector{X: 2, Y: 0, Z: 0}},
+		},
+		bound: FullRect(),
+	}
+	var buf bytes.Buffer
+	if err := src.Encode(&buf); err != nil {
+		t.Fatalf("src.Encode() = %v, want nil", err)
+	}
+
+	var got Loop
+	if err := got.Decode(bytes.NewReader(buf.Bytes())); err == nil {
+		t.Fatalf("Loop.Decode(non-unit vertex) = nil, want error")
+	}
+}
+
+func TestLoopDecodeRejectsInvalidBound(t *testing.T) {
+	src := &Loop{
+		vertices: []Point{
+			PointFromCoords(1, 0, 0),
+			PointFromCoords(0, 1, 0),
+			PointFromCoords(0, 0, 1),
+		},
+		bound: Rect{Lat: r1.Interval{Lo: 0, Hi: 0}, Lng: s1.Interval{Lo: 0, Hi: 10}},
+	}
+	var buf bytes.Buffer
+	if err := src.Encode(&buf); err != nil {
+		t.Fatalf("src.Encode() = %v, want nil", err)
+	}
+
+	var got Loop
+	if err := got.Decode(bytes.NewReader(buf.Bytes())); err == nil {
+		t.Fatalf("Loop.Decode(invalid bound) = nil, want error")
+	}
+}
+
+func TestLoopDecodeStopsOnTruncatedVertices(t *testing.T) {
+	src := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	var buf bytes.Buffer
+	if err := src.Encode(&buf); err != nil {
+		t.Fatalf("src.Encode() = %v, want nil", err)
+	}
+	raw := buf.Bytes()
+
+	// Header is 1 byte version + 4 bytes nvertices; each vertex is 24 bytes.
+	tests := []struct {
+		name   string
+		cutLen int
+	}{
+		{name: "truncated_in_header", cutLen: 3},
+		{name: "truncated_before_vertices", cutLen: 5},
+		{name: "truncated_mid_float64", cutLen: 5 + 12},
+		{name: "truncated_after_first_vertex", cutLen: 5 + 24},
+		{name: "truncated_in_bound", cutLen: len(raw) - 4},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got Loop
+			err := got.Decode(bytes.NewReader(raw[:tc.cutLen]))
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("Loop.Decode(len=%d) error = %v, want io.EOF or io.ErrUnexpectedEOF", tc.cutLen, err)
+			}
+		})
+	}
+}
+
+func TestLoopDecodeRejectsTooManyVertices(t *testing.T) {
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	e.writeInt8(encodingVersion)
+	e.writeUint32(maxEncodedVertices + 1)
+	if e.err != nil {
+		t.Fatalf("encoding test fixture failed: %v", e.err)
+	}
+
+	var got Loop
+	err := got.Decode(bytes.NewReader(buf.Bytes()))
+	if err == nil {
+		t.Fatalf("Loop.Decode(maxEncodedVertices+1) = nil, want error")
+	}
+}
+
+func TestLoopDecodeValidRoundTrip(t *testing.T) {
+	nonzeroDepth := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	nonzeroDepth.depth = 2
+	tests := []struct {
+		name string
+		loop *Loop
+	}{
+		{name: "triangle", loop: LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))},
+		{name: "nonzero_depth", loop: nonzeroDepth},
+		{name: "empty_loop", loop: EmptyLoop()},
+		{name: "full_loop", loop: FullLoop()},
+		{name: "zero_value_loop", loop: &Loop{}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tc.loop.Encode(&buf); err != nil {
+				t.Fatalf("Encode(%s) = %v, want nil", tc.name, err)
+			}
+
+			var got Loop
+			if err := got.Decode(bytes.NewReader(buf.Bytes())); err != nil {
+				t.Fatalf("Decode(%s) = %v, want nil", tc.name, err)
+			}
+			if !got.Equal(tc.loop) {
+				t.Errorf("Decode(%s) = %v, want %v", tc.name, &got, tc.loop)
+			}
+			if got.originInside != tc.loop.originInside {
+				t.Errorf("Decode(%s).originInside = %v, want %v", tc.name, got.originInside, tc.loop.originInside)
+			}
+			if got.depth != tc.loop.depth {
+				t.Errorf("Decode(%s).depth = %v, want %v", tc.name, got.depth, tc.loop.depth)
+			}
+			if got.bound != tc.loop.bound {
+				t.Errorf("Decode(%s).bound = %v, want %v", tc.name, got.bound, tc.loop.bound)
+			}
+		})
 	}
 }
 

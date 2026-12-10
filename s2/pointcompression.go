@@ -29,16 +29,29 @@ const maxEncodedVertices = 50000000
 // so truncated inputs cannot trigger large allocations before vertex bytes are read.
 const maxInitialDecodedVertices = 256
 
+func readUnitPoint(d *decoder) Point {
+	x := d.readFloat64()
+	y := d.readFloat64()
+	z := d.readFloat64()
+	if d.err != nil {
+		return Point{}
+	}
+	v := Point{r3.Vector{X: x, Y: y, Z: z}}
+	if !v.IsUnit() {
+		d.err = errors.New("point is not unit length")
+		return Point{}
+	}
+	return v
+}
+
 func decodePointsLossless(d *decoder, n int) []Point {
 	points := make([]Point, 0, min(n, maxInitialDecodedVertices))
 	for range n {
-		x := d.readFloat64()
-		y := d.readFloat64()
-		z := d.readFloat64()
+		v := readUnitPoint(d)
 		if d.err != nil {
 			return nil
 		}
-		points = append(points, Point{r3.Vector{X: x, Y: y, Z: z}})
+		points = append(points, v)
 	}
 	return points
 }
@@ -277,12 +290,11 @@ func decodePointsCompressed(d *decoder, level int, n int) []Point {
 			d.err = fmt.Errorf("off center index = %d, should be < len(target) = %d", idx, len(points))
 			return nil
 		}
-		points[idx].X = d.readFloat64()
-		points[idx].Y = d.readFloat64()
-		points[idx].Z = d.readFloat64()
+		v := readUnitPoint(d)
 		if d.err != nil {
 			return nil
 		}
+		points[idx] = v
 	}
 	return points
 }
