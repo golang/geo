@@ -15,6 +15,7 @@
 package s2
 
 import (
+	"fmt"
 	"io"
 	"math"
 
@@ -500,7 +501,7 @@ func (c Cell) encode(e *encoder) {
 	c.id.encode(e)
 }
 
-// Decode decodes the Cell.
+// Decode decodes the Cell. It returns an error if the decoded CellID is not valid.
 func (c *Cell) Decode(r io.Reader) error {
 	d := &decoder{r: asByteReader(r)}
 	c.decode(d)
@@ -508,8 +509,17 @@ func (c *Cell) Decode(r io.Reader) error {
 }
 
 func (c *Cell) decode(d *decoder) {
-	c.id.decode(d)
-	*c = CellFromCellID(c.id)
+	var id CellID
+	id.decode(d)
+	if d.err != nil {
+		return
+	}
+	// CellID.Decode accepts any uint64, whereas CellFromCellID requires a valid CellID.
+	if !id.IsValid() {
+		d.err = fmt.Errorf("invalid CellID 0x%016x", uint64(id))
+		return
+	}
+	*c = CellFromCellID(id)
 }
 
 // vertexChordDist2 returns the squared chord distance from point P to the
