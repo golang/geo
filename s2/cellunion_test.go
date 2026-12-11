@@ -20,6 +20,7 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/golang/geo/r1"
@@ -1287,6 +1288,52 @@ func BenchmarkCellUnionFromRange(b *testing.B) {
 	y := CellIDFromFace(5).ChildEndAtLevel(MaxLevel)
 	for i := 0; i < b.N; i++ {
 		CellUnionFromRange(x, y)
+	}
+}
+
+func TestCellUnionDecodeTruncatedMaxCellsBoundedAlloc(t *testing.T) {
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	e.writeInt8(encodingVersion)
+	e.writeUint64(maxEncodedCells)
+	if e.err != nil {
+		t.Fatalf("encoding test fixture failed: %v", e.err)
+	}
+	payload := buf.Bytes()
+
+	const maxAllowedAlloc = 1 << 20 // 1 MiB (unpatched allocates ~8 MiB)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	var cu CellUnion
+	err := cu.Decode(bytes.NewReader(payload))
+	runtime.ReadMemStats(&after)
+	if err == nil {
+		t.Fatalf("CellUnion.Decode(%x) = nil, want non-nil error", payload)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > maxAllowedAlloc {
+		t.Errorf("CellUnion.Decode(%x) allocated %d bytes, want <= %d", payload, alloc, maxAllowedAlloc)
+	}
+}
+
+func TestCellUnionDecodeAboveInitialCap(t *testing.T) {
+	numCells := maxInitialDecodeCap + 50
+	want := make(CellUnion, 0, numCells)
+	cid := CellIDFromFace(0).ChildBeginAtLevel(6)
+	for range numCells {
+		want = append(want, cid)
+		cid = cid.Next()
+	}
+
+	var buf bytes.Buffer
+	if err := want.Encode(&buf); err != nil {
+		t.Fatalf("CellUnion.Encode() failed: %v", err)
+	}
+	var got CellUnion
+	if err := got.Decode(&buf); err != nil {
+		t.Fatalf("CellUnion.Decode() failed: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CellUnion.Decode() got %d cells, want %d cells", len(got), len(want))
 	}
 }
 
