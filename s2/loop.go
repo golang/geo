@@ -1386,29 +1386,31 @@ func (l *Loop) decodeCompressed(d *decoder, snapLevel int) {
 		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
 		return
 	}
-	l.vertices = decodePointsCompressed(d, snapLevel, int(nvertices))
+	vertices := decodePointsCompressed(d, snapLevel, int(nvertices))
 	properties := d.readUvarint()
-
-	// Make sure values are valid before using.
+	depth := d.readUvarint()
 	if d.err != nil {
 		return
 	}
 
-	l.index = NewShapeIndex()
-	l.originInside = (properties & originInside) != 0
-
-	l.depth = int(d.readUvarint())
-
+	var bound Rect
 	if (properties & boundEncoded) != 0 {
-		l.bound.decode(d)
+		bound.decode(d)
 		if d.err != nil {
 			return
 		}
+	}
+
+	l.vertices = vertices
+	l.originInside = (properties & originInside) != 0
+	l.depth = int(depth)
+	l.index = NewShapeIndex()
+	if (properties & boundEncoded) != 0 {
+		l.bound = bound
 		l.subregionBound = ExpandForSubregions(l.bound)
 	} else {
 		l.initBound()
 	}
-
 	l.index.Add(l)
 }
 

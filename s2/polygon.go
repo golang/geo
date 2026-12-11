@@ -1133,16 +1133,17 @@ func (p *Polygon) encodeCompressed(e *encoder, snapLevel int, vertices []xyzFace
 func (p *Polygon) Decode(r io.Reader) error {
 	d := &decoder{r: asByteReader(r)}
 	version := int8(d.readUint8())
-	var dec func(*decoder)
+	if d.err != nil {
+		return d.err
+	}
 	switch version {
 	case encodingVersion:
-		dec = p.decode
+		p.decode(d)
 	case encodingPolygonCompressedVersion:
-		dec = p.decodeCompressed
+		p.decodeCompressed(d)
 	default:
 		return fmt.Errorf("unsupported version %d", version)
 	}
-	dec(d)
 	return d.err
 }
 

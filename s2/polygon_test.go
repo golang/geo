@@ -16,6 +16,8 @@ package s2
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"math"
 	"math/rand"
 	"testing"
@@ -1206,6 +1208,13 @@ func TestPolygonInvert(t *testing.T) {
 //   TestNarrowGapRemoved
 //   TestCloselySpacedEdgeVerticesKept
 //   TestPolylineAssemblyBug
+
+func TestPolygonDecodeEmptyReturnsEOF(t *testing.T) {
+	var p Polygon
+	if err := p.Decode(bytes.NewReader(nil)); !errors.Is(err, io.EOF) {
+		t.Errorf("Polygon.Decode(empty) = %v, want io.EOF", err)
+	}
+}
 
 func TestPolygonDecodeDoesNotOverflowForLargeNLoops(t *testing.T) {
 	var buf bytes.Buffer
