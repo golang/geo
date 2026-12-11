@@ -1128,6 +1128,8 @@ func (p *Polygon) encodeCompressed(e *encoder, snapLevel int, vertices []xyzFace
 }
 
 // Decode decodes the Polygon.
+// It rejects malformed wire data, non-unit vertex coordinates, and invalid bounding rectangles.
+// Callers decoding untrusted input should still call Validate for full geometric validation.
 func (p *Polygon) Decode(r io.Reader) error {
 	d := &decoder{r: asByteReader(r)}
 	version := int8(d.readUint8())

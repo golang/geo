@@ -17,8 +17,11 @@ package s2
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
+
+	"github.com/golang/geo/r3"
 )
 
 const (
@@ -206,4 +209,19 @@ func (d *decoder) readUvarint() (x uint64) {
 	}
 	x, d.err = binary.ReadUvarint(d.r)
 	return
+}
+
+func (d *decoder) readUnitPoint() Point {
+	x := d.readFloat64()
+	y := d.readFloat64()
+	z := d.readFloat64()
+	if d.err != nil {
+		return Point{}
+	}
+	v := Point{r3.Vector{X: x, Y: y, Z: z}}
+	if !v.IsUnit() {
+		d.err = errors.New("point is not unit length")
+		return Point{}
+	}
+	return v
 }

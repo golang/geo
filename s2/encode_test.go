@@ -337,6 +337,21 @@ func TestLoopEncodeDecodeFuzzed(t *testing.T) {
 	}
 }
 
+var nonUnitPointTests = []struct {
+	name  string
+	point Point
+}{
+	{name: "nan_x", point: Point{r3.Vector{X: math.NaN(), Y: 0, Z: 1}}},
+	{name: "nan_y", point: Point{r3.Vector{X: 0, Y: math.NaN(), Z: 1}}},
+	{name: "nan_z", point: Point{r3.Vector{X: 0, Y: 0, Z: math.NaN()}}},
+	{name: "pos_inf_x", point: Point{r3.Vector{X: math.Inf(1), Y: 0, Z: 0}}},
+	{name: "neg_inf_y", point: Point{r3.Vector{X: 0, Y: math.Inf(-1), Z: 0}}},
+	{name: "pos_inf_z", point: Point{r3.Vector{X: 0, Y: 0, Z: math.Inf(1)}}},
+	{name: "zero_vector", point: Point{r3.Vector{X: 0, Y: 0, Z: 0}}},
+	{name: "huge_finite", point: Point{r3.Vector{X: 1e200, Y: 0, Z: 0}}},
+	{name: "non_unit_scale", point: Point{r3.Vector{X: 2, Y: 0, Z: 0}}},
+}
+
 func BenchmarkRectDecode(b *testing.B) {
 	rect := RectFromCenterSize(LatLngFromDegrees(80, 170), LatLngFromDegrees(40, 60))
 	var buf bytes.Buffer

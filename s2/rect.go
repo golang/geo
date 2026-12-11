@@ -460,6 +460,7 @@ func (r Rect) encode(e *encoder) {
 }
 
 // Decode decodes a rectangle.
+// It returns an error if the decoded rectangle is not valid.
 func (r *Rect) Decode(rd io.Reader) error {
 	d := &decoder{r: asByteReader(rd)}
 	r.decode(d)
@@ -467,18 +468,27 @@ func (r *Rect) Decode(rd io.Reader) error {
 }
 
 func (r *Rect) decode(d *decoder) {
-	if version := d.readUint8(); int8(version) != encodingVersion && d.err == nil {
+	version := d.readUint8()
+	if d.err != nil {
+		return
+	}
+	if int8(version) != encodingVersion {
 		d.err = fmt.Errorf("can't decode version %d; my version: %d", version, encodingVersion)
 		return
 	}
-	r.Lat.Lo = d.readFloat64()
-	r.Lat.Hi = d.readFloat64()
-	r.Lng.Lo = d.readFloat64()
-	r.Lng.Hi = d.readFloat64()
-	if d.err == nil && !r.IsValid() {
+	var rect Rect
+	rect.Lat.Lo = d.readFloat64()
+	rect.Lat.Hi = d.readFloat64()
+	rect.Lng.Lo = d.readFloat64()
+	rect.Lng.Hi = d.readFloat64()
+	if d.err != nil {
+		return
+	}
+	if !rect.IsValid() {
 		d.err = errors.New("invalid rect")
 		return
 	}
+	*r = rect
 }
 
 // DistanceToLatLng returns the minimum distance (measured along the surface of the sphere)

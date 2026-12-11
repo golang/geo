@@ -390,8 +390,9 @@ func (p Polyline) encodeCompressed(e *encoder, snapLevel int) {
 	encodePointsCompressed(e, vs, snapLevel)
 }
 
-// Decode decodes the polyline from either the lossless (version 1) or
-// compressed (version 2) wire format.
+// Decode decodes the polyline from either the lossless (version 1) or compressed (version 2) wire format.
+// It rejects malformed wire data and non-unit vertex coordinates.
+// Callers decoding untrusted input should still call Validate for full geometric validation.
 func (p *Polyline) Decode(r io.Reader) error {
 	d := &decoder{r: asByteReader(r)}
 	version := int8(d.readUint8())

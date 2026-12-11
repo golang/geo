@@ -18,12 +18,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"math"
 	"reflect"
 	"runtime"
 	"testing"
-
-	"github.com/golang/geo/r3"
 )
 
 func TestFacesIterator(t *testing.T) {
@@ -340,73 +337,62 @@ func TestDecodeLosslessAboveInitialCap(t *testing.T) {
 	}
 }
 
-var nonUnitPointTests = []struct {
-	name  string
-	index int
-	point Point
-}{
-	{name: "nan_x", index: 0, point: Point{r3.Vector{X: math.NaN(), Y: 0, Z: 1}}},
-	{name: "nan_y", index: 1, point: Point{r3.Vector{X: 0, Y: math.NaN(), Z: 1}}},
-	{name: "nan_z", index: 2, point: Point{r3.Vector{X: 0, Y: 0, Z: math.NaN()}}},
-	{name: "pos_inf_x", index: 0, point: Point{r3.Vector{X: math.Inf(1), Y: 0, Z: 0}}},
-	{name: "neg_inf_y", index: 1, point: Point{r3.Vector{X: 0, Y: math.Inf(-1), Z: 0}}},
-	{name: "pos_inf_z", index: 2, point: Point{r3.Vector{X: 0, Y: 0, Z: math.Inf(1)}}},
-	{name: "zero_vector", index: 0, point: Point{r3.Vector{X: 0, Y: 0, Z: 0}}},
-	{name: "huge_finite", index: 1, point: Point{r3.Vector{X: 1e200, Y: 0, Z: 0}}},
-	{name: "non_unit_scale", index: 2, point: Point{r3.Vector{X: 2, Y: 0, Z: 0}}},
-}
-
 func TestDecodePointsLosslessRejectsNonUnit(t *testing.T) {
 	for _, tc := range nonUnitPointTests {
 		t.Run(tc.name, func(t *testing.T) {
-			pts := []Point{
-				PointFromCoords(1, 0, 0),
-				PointFromCoords(0, 1, 0),
-				PointFromCoords(0, 0, 1),
-			}
-			pts[tc.index] = tc.point
-			var buf bytes.Buffer
-			e := &encoder{w: &buf}
-			for _, p := range pts {
-				e.writeFloat64(p.X)
-				e.writeFloat64(p.Y)
-				e.writeFloat64(p.Z)
-			}
-			if e.err != nil {
-				t.Fatalf("encoding test fixture failed: %v", e.err)
-			}
+			for idx := range 3 {
+				pts := []Point{
+					PointFromCoords(1, 0, 0),
+					PointFromCoords(0, 1, 0),
+					PointFromCoords(0, 0, 1),
+				}
+				pts[idx] = tc.point
+				var buf bytes.Buffer
+				e := &encoder{w: &buf}
+				for _, p := range pts {
+					e.writeFloat64(p.X)
+					e.writeFloat64(p.Y)
+					e.writeFloat64(p.Z)
+				}
+				if e.err != nil {
+					t.Fatalf("idx=%d: encoding test fixture failed: %v", idx, e.err)
+				}
 
-			d := &decoder{r: bytes.NewReader(buf.Bytes())}
-			decodePointsLossless(d, len(pts))
-			if d.err == nil || errors.Is(d.err, io.EOF) || errors.Is(d.err, io.ErrUnexpectedEOF) {
-				t.Fatalf("decodePointsLossless(%s) error = %v, want non-EOF validation error", tc.name, d.err)
+				d := &decoder{r: bytes.NewReader(buf.Bytes())}
+				decodePointsLossless(d, len(pts))
+				if d.err == nil || errors.Is(d.err, io.EOF) || errors.Is(d.err, io.ErrUnexpectedEOF) {
+					t.Errorf("decodePointsLossless(idx=%d) = %v, want non-EOF validation error", idx, d.err)
+				}
 			}
 		})
 	}
 }
 
 func TestDecodePointsCompressedRejectsNonUnitOffCenter(t *testing.T) {
+	const numPoints = 3
 	for _, tc := range nonUnitPointTests {
 		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			e := &encoder{w: &buf}
-			encodeFaceRun(e, faceRun{face: 0, count: 3})
-			// At level 0 the first point uses 0 bytes; write delta varints for the other two.
-			e.writeUvarint(0)
-			e.writeUvarint(0)
-			e.writeUvarint(1) // numOffCenter
-			e.writeUvarint(uint64(tc.index))
-			e.writeFloat64(tc.point.X)
-			e.writeFloat64(tc.point.Y)
-			e.writeFloat64(tc.point.Z)
-			if e.err != nil {
-				t.Fatalf("encoding test fixture failed: %v", e.err)
-			}
+			for idx := range numPoints {
+				var buf bytes.Buffer
+				e := &encoder{w: &buf}
+				encodeFaceRun(e, faceRun{face: 0, count: numPoints})
+				// At level 0 the first point uses 0 bytes; write delta varints for the other two.
+				e.writeUvarint(0)
+				e.writeUvarint(0)
+				e.writeUvarint(1) // numOffCenter
+				e.writeUvarint(uint64(idx))
+				e.writeFloat64(tc.point.X)
+				e.writeFloat64(tc.point.Y)
+				e.writeFloat64(tc.point.Z)
+				if e.err != nil {
+					t.Fatalf("idx=%d: encoding test fixture failed: %v", idx, e.err)
+				}
 
-			d := &decoder{r: bytes.NewReader(buf.Bytes())}
-			decodePointsCompressed(d, 0, 3)
-			if d.err == nil || errors.Is(d.err, io.EOF) || errors.Is(d.err, io.ErrUnexpectedEOF) {
-				t.Fatalf("decodePointsCompressed(%s) error = %v, want non-EOF validation error", tc.name, d.err)
+				d := &decoder{r: bytes.NewReader(buf.Bytes())}
+				decodePointsCompressed(d, 0, numPoints)
+				if d.err == nil || errors.Is(d.err, io.EOF) || errors.Is(d.err, io.ErrUnexpectedEOF) {
+					t.Errorf("decodePointsCompressed(idx=%d) = %v, want non-EOF validation error", idx, d.err)
+				}
 			}
 		})
 	}
