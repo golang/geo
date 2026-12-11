@@ -1917,6 +1917,43 @@ func TestLoopDecodeStopsOnTruncatedVertices(t *testing.T) {
 	}
 }
 
+func TestLoopDecodeCompressedTruncated(t *testing.T) {
+	tests := []struct {
+		name string
+		loop *Loop
+	}{
+		{name: "without_bound", loop: LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))},
+		{name: "with_bound", loop: RegularLoop(PointFromCoords(1, 0, 0), s1.Degree, 64)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			e := &encoder{w: &buf}
+			tc.loop.encodeCompressed(e, MaxLevel, tc.loop.xyzFaceSiTiVertices())
+			if e.err != nil {
+				t.Fatalf("encodeCompressed() = %v, want nil", e.err)
+			}
+			raw := buf.Bytes()
+
+			for cutLen := range len(raw) {
+				var got Loop
+				d := &decoder{r: bytes.NewReader(raw[:cutLen])}
+				got.decodeCompressed(d, MaxLevel)
+				if !errors.Is(d.err, io.EOF) && !errors.Is(d.err, io.ErrUnexpectedEOF) {
+					t.Errorf("decodeCompressed(len=%d) = %v, want io.EOF or io.ErrUnexpectedEOF", cutLen, d.err)
+				}
+				if got.index != nil {
+					t.Errorf("decodeCompressed(len=%d) initialized index on error", cutLen)
+				}
+				if got.bound != (Rect{}) {
+					t.Errorf("decodeCompressed(len=%d) set bound = %v on error, want zero Rect", cutLen, got.bound)
+				}
+			}
+		})
+	}
+}
+
 func TestLoopDecodeRejectsTooManyVertices(t *testing.T) {
 	var buf bytes.Buffer
 	e := &encoder{w: &buf}
