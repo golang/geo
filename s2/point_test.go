@@ -15,6 +15,9 @@
 package s2
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"math"
 	"testing"
 
@@ -456,6 +459,39 @@ func TestPointEnsureNormalizable(t *testing.T) {
 			t.Errorf("%+v.EnsureNormalizable() = %+v, want %+v",
 				test.have, got, test.want)
 		}
+	}
+}
+
+func TestPointDecodeRejectsNonUnit(t *testing.T) {
+	for _, tc := range nonUnitPointTests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tc.point.Encode(&buf); err != nil {
+				t.Fatalf("Encode(%s) = %v, want nil", tc.name, err)
+			}
+
+			var got Point
+			err := got.Decode(bytes.NewReader(buf.Bytes()))
+			if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("Point.Decode(%s) error = %v, want non-EOF validation error", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestPointDecodeValidRoundTrip(t *testing.T) {
+	want := PointFromCoords(1, 0, 0)
+	var buf bytes.Buffer
+	if err := want.Encode(&buf); err != nil {
+		t.Fatalf("Encode() = %v, want nil", err)
+	}
+
+	var got Point
+	if err := got.Decode(bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatalf("Point.Decode() = %v, want nil", err)
+	}
+	if got != want {
+		t.Errorf("Point.Decode() = %v, want %v", got, want)
 	}
 }
 

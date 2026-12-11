@@ -15,6 +15,9 @@
 package s2
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"math"
 	"testing"
 
@@ -1246,4 +1249,91 @@ func TestRectCentroidSplitsHaveSameCentroid(t *testing.T) {
 	// To make the code simpler we avoid rectangles that cross the 180 degree
 	// line of longitude.
 	testRectCentroidSplitting(t, Rect{validRectLatRange, s1.Interval{Lo: -3.14, Hi: 3.14}}, 10)
+}
+
+func TestRectDecodeRejectsInvalidRect(t *testing.T) {
+	tests := []struct {
+		name string
+		rect Rect
+	}{
+		{
+			name: "lng_out_of_range",
+			rect: Rect{Lat: r1.Interval{Lo: 0, Hi: 0}, Lng: s1.Interval{Lo: 0, Hi: 10}},
+		},
+		{
+			name: "infinite_lat",
+			rect: Rect{Lat: r1.Interval{Lo: math.Inf(-1), Hi: math.Inf(1)}, Lng: s1.Interval{Lo: 0, Hi: 0}},
+		},
+		{
+			name: "nan_lat",
+			rect: Rect{Lat: r1.Interval{Lo: math.NaN(), Hi: 0}, Lng: s1.Interval{Lo: 0, Hi: 0}},
+		},
+		{
+			name: "half_empty",
+			rect: Rect{Lat: r1.EmptyInterval(), Lng: s1.FullInterval()},
+		},
+		{
+			name: "unnormalized_neg_pi_lng",
+			rect: Rect{Lat: r1.Interval{Lo: 0, Hi: 0}, Lng: s1.Interval{Lo: -math.Pi, Hi: 0}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tc.rect.Encode(&buf); err != nil {
+				t.Fatalf("Encode(%s) = %v, want nil", tc.name, err)
+			}
+
+			var got Rect
+			if err := got.Decode(bytes.NewReader(buf.Bytes())); err == nil {
+				t.Fatalf("Rect.Decode(%s) = nil, want error", tc.name)
+			}
+		})
+	}
+}
+
+func TestRectDecodeValidRoundTrip(t *testing.T) {
+	tests := []struct {
+		name string
+		rect Rect
+	}{
+		{name: "regular", rect: rectFromDegrees(10, 20, 30, 40)},
+		{name: "empty_rect", rect: EmptyRect()},
+		{name: "full_rect", rect: FullRect()},
+		{name: "zero_value_rect", rect: Rect{}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tc.rect.Encode(&buf); err != nil {
+				t.Fatalf("Encode(%s) = %v, want nil", tc.name, err)
+			}
+
+			var got Rect
+			if err := got.Decode(bytes.NewReader(buf.Bytes())); err != nil {
+				t.Fatalf("Rect.Decode(%s) = %v, want nil", tc.name, err)
+			}
+			if got != tc.rect {
+				t.Errorf("Rect.Decode(%s) = %v, want %v", tc.name, got, tc.rect)
+			}
+		})
+	}
+}
+
+func TestRectDecodePreservesReadError(t *testing.T) {
+	var buf bytes.Buffer
+	if err := EmptyRect().Encode(&buf); err != nil {
+		t.Fatalf("EmptyRect().Encode() = %v, want nil", err)
+	}
+	raw := buf.Bytes()
+
+	for cutLen := range len(raw) {
+		var got Rect
+		err := got.Decode(bytes.NewReader(raw[:cutLen]))
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("Rect.Decode(len=%d) error = %v, want io.EOF or io.ErrUnexpectedEOF", cutLen, err)
+		}
+	}
 }

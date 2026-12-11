@@ -15,6 +15,7 @@
 package s2
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -474,6 +475,10 @@ func (r *Rect) decode(d *decoder) {
 	r.Lat.Hi = d.readFloat64()
 	r.Lng.Lo = d.readFloat64()
 	r.Lng.Hi = d.readFloat64()
+	if d.err == nil && !r.IsValid() {
+		d.err = errors.New("invalid rect")
+		return
+	}
 }
 
 // DistanceToLatLng returns the minimum distance (measured along the surface of the sphere)
