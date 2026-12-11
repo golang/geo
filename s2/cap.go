@@ -15,6 +15,7 @@
 package s2
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -505,6 +506,7 @@ func (c Cap) encode(e *encoder) {
 }
 
 // Decode decodes the Cap.
+// It returns an error if the decoded cap is not valid.
 func (c *Cap) Decode(r io.Reader) error {
 	d := &decoder{r: asByteReader(r)}
 	c.decode(d)
@@ -512,8 +514,17 @@ func (c *Cap) Decode(r io.Reader) error {
 }
 
 func (c *Cap) decode(d *decoder) {
-	c.center.X = d.readFloat64()
-	c.center.Y = d.readFloat64()
-	c.center.Z = d.readFloat64()
-	c.radius = s1.ChordAngle(d.readFloat64())
+	var decoded Cap
+	decoded.center.X = d.readFloat64()
+	decoded.center.Y = d.readFloat64()
+	decoded.center.Z = d.readFloat64()
+	decoded.radius = s1.ChordAngle(d.readFloat64())
+	if d.err != nil {
+		return
+	}
+	if !decoded.IsValid() {
+		d.err = errors.New("invalid cap")
+		return
+	}
+	*c = decoded
 }

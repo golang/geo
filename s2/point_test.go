@@ -463,6 +463,7 @@ func TestPointEnsureNormalizable(t *testing.T) {
 }
 
 func TestPointDecodeRejectsNonUnit(t *testing.T) {
+	wantUnchanged := PointFromCoords(1, 0, 0)
 	for _, tc := range nonUnitPointTests {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -470,10 +471,13 @@ func TestPointDecodeRejectsNonUnit(t *testing.T) {
 				t.Fatalf("Encode(%s) = %v, want nil", tc.name, err)
 			}
 
-			var got Point
+			got := wantUnchanged
 			err := got.Decode(bytes.NewReader(buf.Bytes()))
 			if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Fatalf("Point.Decode(%s) error = %v, want non-EOF validation error", tc.name, err)
+			}
+			if got != wantUnchanged {
+				t.Errorf("Point.Decode(%s) modified receiver to %v, want unchanged %v", tc.name, got, wantUnchanged)
 			}
 		})
 	}

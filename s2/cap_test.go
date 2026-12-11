@@ -15,6 +15,9 @@
 package s2
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"math"
 	"testing"
 
@@ -723,5 +726,104 @@ func TestCapEqual(t *testing.T) {
 		if got := test.a.Equal(test.b); got != test.want {
 			t.Errorf("%v.Equal(%v) = %t, want %t", test.a, test.b, got, test.want)
 		}
+	}
+}
+
+func TestCapDecodeRejectsInvalid(t *testing.T) {
+	type capCase struct {
+		name string
+		cap  Cap
+	}
+	tests := []capCase{
+		{name: "radius_just_above_straight", cap: Cap{center: xAxisPt, radius: s1.ChordAngle(math.Nextafter(float64(s1.StraightChordAngle), 10))}},
+		{name: "radius_too_large", cap: Cap{center: xAxisPt, radius: s1.StraightChordAngle + 1}},
+		{name: "nan_radius", cap: Cap{center: xAxisPt, radius: s1.ChordAngle(math.NaN())}},
+		{name: "pos_inf_radius", cap: Cap{center: xAxisPt, radius: s1.InfChordAngle()}},
+	}
+	for _, tc := range nonUnitPointTests {
+		tests = append(tests, capCase{
+			name: "center_" + tc.name,
+			cap:  Cap{center: tc.point, radius: 0},
+		})
+	}
+
+	wantUnchanged := CapFromCenterAngle(PointFromCoords(0, 0, 1), s1.Degree*45)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tc.cap.Encode(&buf); err != nil {
+				t.Fatalf("Cap.Encode() = %v, want nil", err)
+			}
+
+			got := wantUnchanged
+			err := got.Decode(&buf)
+			if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("Cap.Decode() = %v, want non-EOF validation error", err)
+			}
+			if got != wantUnchanged {
+				t.Errorf("Cap.Decode() modified receiver to %v, want unchanged %v", got, wantUnchanged)
+			}
+		})
+	}
+}
+
+func TestCapDecodeTruncated(t *testing.T) {
+	tests := []struct {
+		name string
+		cap  Cap
+	}{
+		{name: "valid", cap: FullCap()},
+		{name: "invalid_center", cap: Cap{}},
+	}
+
+	wantUnchanged := CapFromCenterAngle(PointFromCoords(0, 0, 1), s1.Degree*45)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tc.cap.Encode(&buf); err != nil {
+				t.Fatalf("Cap.Encode() = %v, want nil", err)
+			}
+			raw := buf.Bytes()
+
+			for cutLen := range len(raw) {
+				got := wantUnchanged
+				err := got.Decode(bytes.NewReader(raw[:cutLen]))
+				if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("Cap.Decode(len=%d) = %v, want io.EOF or io.ErrUnexpectedEOF", cutLen, err)
+				}
+				if got != wantUnchanged {
+					t.Errorf("Cap.Decode(len=%d) modified receiver to %v, want unchanged %v", cutLen, got, wantUnchanged)
+				}
+			}
+		})
+	}
+}
+
+func TestCapDecodeRoundTrip(t *testing.T) {
+	tests := []struct {
+		name string
+		cap  Cap
+	}{
+		{name: "empty", cap: EmptyCap()},
+		{name: "full", cap: FullCap()},
+		{name: "point", cap: CapFromPoint(PointFromCoords(3, 2, 1))},
+		{name: "angle", cap: CapFromCenterAngle(PointFromCoords(0, 0, 1), s1.Degree*45)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := tc.cap.Encode(&buf); err != nil {
+				t.Fatalf("Cap.Encode() = %v, want nil", err)
+			}
+
+			var got Cap
+			if err := got.Decode(&buf); err != nil {
+				t.Fatalf("Cap.Decode() = %v, want nil", err)
+			}
+			if got != tc.cap {
+				t.Errorf("Cap.Decode() = %v, want %v", got, tc.cap)
+			}
+		})
 	}
 }

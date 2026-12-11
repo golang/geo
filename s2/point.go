@@ -220,6 +220,7 @@ func (p Point) encode(e *encoder) {
 }
 
 // Decode decodes the Point.
+// It returns an error if the decoded point is not unit length.
 func (p *Point) Decode(r io.Reader) error {
 	d := &decoder{r: asByteReader(r)}
 	p.decode(d)
@@ -235,7 +236,7 @@ func (p *Point) decode(d *decoder) {
 		d.err = fmt.Errorf("only version %d is supported", encodingVersion)
 		return
 	}
-	v := readUnitPoint(d)
+	v := d.readUnitPoint()
 	if d.err != nil {
 		return
 	}

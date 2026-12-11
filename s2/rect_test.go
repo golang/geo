@@ -1278,6 +1278,7 @@ func TestRectDecodeRejectsInvalidRect(t *testing.T) {
 		},
 	}
 
+	wantUnchanged := rectFromDegrees(10, 20, 30, 40)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -1285,9 +1286,12 @@ func TestRectDecodeRejectsInvalidRect(t *testing.T) {
 				t.Fatalf("Encode(%s) = %v, want nil", tc.name, err)
 			}
 
-			var got Rect
+			got := wantUnchanged
 			if err := got.Decode(bytes.NewReader(buf.Bytes())); err == nil {
 				t.Fatalf("Rect.Decode(%s) = nil, want error", tc.name)
+			}
+			if got != wantUnchanged {
+				t.Errorf("Rect.Decode(%s) modified receiver to %v, want unchanged %v", tc.name, got, wantUnchanged)
 			}
 		})
 	}
@@ -1329,11 +1333,15 @@ func TestRectDecodePreservesReadError(t *testing.T) {
 	}
 	raw := buf.Bytes()
 
+	wantUnchanged := rectFromDegrees(10, 20, 30, 40)
 	for cutLen := range len(raw) {
-		var got Rect
+		got := wantUnchanged
 		err := got.Decode(bytes.NewReader(raw[:cutLen]))
 		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("Rect.Decode(len=%d) error = %v, want io.EOF or io.ErrUnexpectedEOF", cutLen, err)
+		}
+		if got != wantUnchanged {
+			t.Errorf("Rect.Decode(len=%d) modified receiver to %v, want unchanged %v", cutLen, got, wantUnchanged)
 		}
 	}
 }
