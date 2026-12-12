@@ -2011,6 +2011,65 @@ func TestLoopDecodeValidRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLoopDecodeCompressedRejectsZeroVertices(t *testing.T) {
+	// Compressed loop with nvertices=0, numOffCenter=0, properties=boundEncoded,
+	// depth=0, and a valid Rect bound.
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	e.writeUvarint(0)            // nvertices
+	e.writeUvarint(0)            // numOffCenter
+	e.writeUvarint(boundEncoded) // properties
+	e.writeUvarint(0)            // depth
+	FullRect().encode(e)
+	if e.err != nil {
+		t.Fatalf("encoding test fixture failed: %v", e.err)
+	}
+
+	var got Loop
+	d := &decoder{r: &buf}
+	got.decodeCompressed(d, 0)
+	if d.err == nil {
+		t.Fatalf("Loop.decodeCompressed(0 vertices) error = nil, want non-nil")
+	}
+}
+
+func TestLoopDecodeCompressedAcceptsSingleVertexFullLoop(t *testing.T) {
+	src := FullLoop()
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	src.encodeCompressed(e, MaxLevel, src.xyzFaceSiTiVertices())
+	if e.err != nil {
+		t.Fatalf("FullLoop().encodeCompressed() = %v, want nil", e.err)
+	}
+
+	var got Loop
+	d := &decoder{r: &buf}
+	got.decodeCompressed(d, MaxLevel)
+	if d.err != nil {
+		t.Fatalf("Loop.decodeCompressed(full loop) = %v, want nil", d.err)
+	}
+	if !got.IsFull() {
+		t.Errorf("decoded loop IsFull() = false, want true")
+	}
+}
+
+func TestLoopZeroVertexContainsPoint(t *testing.T) {
+	p := PointFromLatLng(LatLngFromDegrees(0, 0))
+	for _, originInside := range []bool{false, true} {
+		l := &Loop{originInside: originInside, bound: FullRect(), index: NewShapeIndex()}
+		if got := l.ContainsPoint(p); got != originInside {
+			t.Errorf("0-vertex loop with originInside=%v ContainsPoint(0:0) = %v, want %v", originInside, got, originInside)
+		}
+	}
+}
+
+func TestLoopZeroVertexCanonicalFirstVertex(t *testing.T) {
+	var l Loop
+	if idx, dir := l.CanonicalFirstVertex(); idx != 0 || dir != 1 {
+		t.Errorf("CanonicalFirstVertex() = (%d, %d), want (0, 1)", idx, dir)
+	}
+}
+
 const (
 	// TODO(roberts): Convert these into changeable flags or parameters.
 	// A loop with a 10km radius and 4096 vertices has an edge length of 15 meters.

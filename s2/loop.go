@@ -15,6 +15,7 @@
 package s2
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -588,6 +589,9 @@ func (l *Loop) NumVertices() int {
 // This method does not use the ShapeIndex, so it is only preferable below a certain
 // size of loop.
 func (l *Loop) bruteForceContainsPoint(p Point) bool {
+	if len(l.vertices) < 3 {
+		return l.originInside
+	}
 	origin := OriginPoint()
 	inside := l.originInside
 	crosser := NewChainEdgeCrosser(origin, p, l.Vertex(0))
@@ -758,6 +762,9 @@ func RegularLoopForFrame(frame matrix3x3, radius s1.Angle, numVertices int) *Loo
 func (l *Loop) CanonicalFirstVertex() (firstIdx, direction int) {
 	firstIdx = 0
 	n := len(l.vertices)
+	if n == 0 {
+		return 0, 1
+	}
 	for i := 1; i < n; i++ {
 		if l.Vertex(i).Cmp(l.Vertex(firstIdx).Vector) == -1 {
 			firstIdx = i
@@ -1380,6 +1387,12 @@ func (l *Loop) compressedEncodingProperties() uint64 {
 func (l *Loop) decodeCompressed(d *decoder, snapLevel int) {
 	nvertices := d.readUvarint()
 	if d.err != nil {
+		return
+	}
+	// Unlike lossless Loop.decode, compressed loops represent empty and full
+	// loops as single-vertex sentinels (matching C++ S2Loop::DecodeCompressed).
+	if nvertices == 0 {
+		d.err = errors.New("compressed loop must have at least one vertex")
 		return
 	}
 	if nvertices > maxEncodedVertices {
