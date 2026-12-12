@@ -165,6 +165,14 @@ var (
 		loopH,
 		loopI,
 	}
+
+	// Zero-vertex loops produced via lossless Decode (excluded from allLoops
+	// because they are not valid loops and TurningAngle returns 0 for them).
+	zeroVertexOriginOutsideFullBound  = mustDecodeZeroVertexLoop(false, FullRect())
+	zeroVertexOriginOutsideEmptyBound = mustDecodeZeroVertexLoop(false, EmptyRect())
+	zeroVertexOriginInsideFullBound   = mustDecodeZeroVertexLoop(true, FullRect())
+	// Zero-vertex loop without an initialized ShapeIndex.
+	zeroVertexOriginInsideNilIndex = &Loop{originInside: true, bound: FullRect()}
 )
 
 func TestLoopEmptyLoop(t *testing.T) {
@@ -1629,6 +1637,18 @@ func TestLoopAreaAndCentroid(t *testing.T) {
 			wantArea:     0,
 			wantCentroid: Point{},
 		},
+		{
+			name:         "zeroVertexOriginOutsideFullBound",
+			loop:         zeroVertexOriginOutsideFullBound,
+			wantArea:     0,
+			wantCentroid: Point{},
+		},
+		{
+			name:         "zeroVertexOriginInsideFullBound",
+			loop:         zeroVertexOriginInsideFullBound,
+			wantArea:     4 * math.Pi,
+			wantCentroid: Point{},
+		},
 	}
 
 	for _, test := range tests {
@@ -2008,6 +2028,183 @@ func TestLoopDecodeValidRoundTrip(t *testing.T) {
 				t.Errorf("Decode(%s).bound = %v, want %v", tc.name, got.bound, tc.loop.bound)
 			}
 		})
+	}
+}
+
+func TestLoopDecodeCompressedRejectsZeroVertices(t *testing.T) {
+	// Compressed loop with nvertices=0, numOffCenter=0, properties=boundEncoded,
+	// depth=0, and a valid Rect bound.
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	e.writeUvarint(0)            // nvertices
+	e.writeUvarint(0)            // numOffCenter
+	e.writeUvarint(boundEncoded) // properties
+	e.writeUvarint(0)            // depth
+	FullRect().encode(e)
+	if e.err != nil {
+		t.Fatalf("encoding test fixture failed: %v", e.err)
+	}
+
+	var got Loop
+	d := &decoder{r: &buf}
+	got.decodeCompressed(d, 0)
+	if d.err == nil {
+		t.Fatalf("Loop.decodeCompressed(0 vertices) error = nil, want non-nil")
+	}
+}
+
+func mustDecodeZeroVertexLoop(originInside bool, bound Rect) *Loop {
+	src := &Loop{originInside: originInside, bound: bound}
+	var buf bytes.Buffer
+	if err := src.Encode(&buf); err != nil {
+		panic(fmt.Sprintf("src.Encode(originInside=%v) = %v, want nil", originInside, err))
+	}
+	var l Loop
+	if err := l.Decode(&buf); err != nil {
+		panic(fmt.Sprintf("Loop.Decode(0 vertices, originInside=%v) = %v, want nil", originInside, err))
+	}
+	return &l
+}
+
+func TestLoopZeroVertexContainsPoint(t *testing.T) {
+	p := PointFromLatLng(LatLngFromDegrees(0, 0))
+	for _, l := range []*Loop{zeroVertexOriginOutsideFullBound, zeroVertexOriginInsideFullBound} {
+		if got := l.ContainsPoint(p); got != l.originInside {
+			t.Errorf("0-vertex loop with originInside=%v ContainsPoint(0:0) = %v, want %v", l.originInside, got, l.originInside)
+		}
+	}
+}
+
+func TestLoopZeroVertexIntersects(t *testing.T) {
+	tri := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	// A 1-vertex empty loop with a non-empty bound still must not intersect a 0-vertex loop.
+	emptyFullBound := &Loop{vertices: []Point{emptyLoopPoint}, originInside: false, bound: FullRect()}
+	tests := []struct {
+		name string
+		a, b *Loop
+		want bool
+	}{
+		{name: "tri_and_zero_outside_full", a: tri, b: zeroVertexOriginOutsideFullBound, want: false},
+		{name: "zero_outside_full_and_tri", a: zeroVertexOriginOutsideFullBound, b: tri, want: false},
+		{name: "tri_and_zero_inside_full", a: tri, b: zeroVertexOriginInsideFullBound, want: true},
+		{name: "zero_inside_full_and_tri", a: zeroVertexOriginInsideFullBound, b: tri, want: true},
+		{name: "empty_full_bound_and_zero_inside_full", a: emptyFullBound, b: zeroVertexOriginInsideFullBound, want: false},
+		{name: "zero_inside_full_and_empty_full_bound", a: zeroVertexOriginInsideFullBound, b: emptyFullBound, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.a.Intersects(tc.b); got != tc.want {
+				t.Errorf("Intersects() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoopZeroVertexContains(t *testing.T) {
+	tri := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	invTri := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	invTri.Invert()
+	tests := []struct {
+		name string
+		a, b *Loop
+		want bool
+	}{
+		{name: "tri_and_zero_outside_empty", a: tri, b: zeroVertexOriginOutsideEmptyBound, want: true},
+		{name: "tri_and_zero_inside_full", a: tri, b: zeroVertexOriginInsideFullBound, want: false},
+		{name: "inv_tri_and_zero_inside_full", a: invTri, b: zeroVertexOriginInsideFullBound, want: false},
+		{name: "zero_inside_full_and_tri", a: zeroVertexOriginInsideFullBound, b: tri, want: true},
+		{name: "zero_inside_full_and_full", a: zeroVertexOriginInsideFullBound, b: FullLoop(), want: true},
+		{name: "full_and_zero_inside_full", a: FullLoop(), b: zeroVertexOriginInsideFullBound, want: true},
+		{name: "zero_outside_full_and_tri", a: zeroVertexOriginOutsideFullBound, b: tri, want: false},
+		{name: "zero_outside_full_and_zero_inside_full", a: zeroVertexOriginOutsideFullBound, b: zeroVertexOriginInsideFullBound, want: false},
+		{name: "zero_outside_full_and_empty", a: zeroVertexOriginOutsideFullBound, b: EmptyLoop(), want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.a.Contains(tc.b); got != tc.want {
+				t.Errorf("Contains() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoopZeroVertexCompareBoundary(t *testing.T) {
+	tri := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	tests := []struct {
+		name string
+		a, b *Loop
+		want int
+	}{
+		{name: "tri_and_zero_outside_full", a: tri, b: zeroVertexOriginOutsideFullBound, want: -1},
+		{name: "zero_outside_full_and_tri", a: zeroVertexOriginOutsideFullBound, b: tri, want: -1},
+		{name: "zero_inside_full_and_tri", a: zeroVertexOriginInsideFullBound, b: tri, want: 1},
+		{name: "zero_inside_full_and_zero_outside_full", a: zeroVertexOriginInsideFullBound, b: zeroVertexOriginOutsideFullBound, want: 1},
+		{name: "zero_inside_full_and_full", a: zeroVertexOriginInsideFullBound, b: FullLoop(), want: 1},
+		{name: "zero_outside_full_and_full", a: zeroVertexOriginOutsideFullBound, b: FullLoop(), want: -1},
+		// A 0-vertex loop without an initialized index must return before querying the index.
+		{name: "zero_inside_nil_index_and_tri", a: zeroVertexOriginInsideNilIndex, b: tri, want: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.a.compareBoundary(tc.b); got != tc.want {
+				t.Errorf("compareBoundary() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoopZeroVertexContainsNonCrossingBoundary(t *testing.T) {
+	tri := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	tests := []struct {
+		name string
+		a, b *Loop
+		want bool
+	}{
+		{name: "tri_and_zero_outside_full", a: tri, b: zeroVertexOriginOutsideFullBound, want: false},
+		{name: "zero_outside_full_and_tri", a: zeroVertexOriginOutsideFullBound, b: tri, want: false},
+		{name: "zero_inside_full_and_tri", a: zeroVertexOriginInsideFullBound, b: tri, want: true},
+		{name: "zero_inside_full_and_zero_outside_full", a: zeroVertexOriginInsideFullBound, b: zeroVertexOriginOutsideFullBound, want: true},
+		{name: "zero_inside_full_and_full", a: zeroVertexOriginInsideFullBound, b: FullLoop(), want: true},
+		{name: "zero_outside_full_and_full", a: zeroVertexOriginOutsideFullBound, b: FullLoop(), want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.a.containsNonCrossingBoundary(tc.b, false); got != tc.want {
+				t.Errorf("containsNonCrossingBoundary() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoopZeroVertexCanonicalFirstVertex(t *testing.T) {
+	if idx, dir := zeroVertexOriginOutsideFullBound.CanonicalFirstVertex(); idx != 0 || dir != 1 {
+		t.Errorf("CanonicalFirstVertex() = (%d, %d), want (0, 1)", idx, dir)
+	}
+}
+
+func TestLoopZeroVertexSurfaceIntegralFloat64(t *testing.T) {
+	if got := zeroVertexOriginOutsideFullBound.surfaceIntegralFloat64(SignedArea); got != 0 {
+		t.Errorf("surfaceIntegralFloat64(SignedArea) = %v, want 0", got)
+	}
+}
+
+func TestLoopDecodeCompressedAcceptsSingleVertexFullLoop(t *testing.T) {
+	src := FullLoop()
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	src.encodeCompressed(e, MaxLevel, src.xyzFaceSiTiVertices())
+	if e.err != nil {
+		t.Fatalf("FullLoop().encodeCompressed() = %v, want nil", e.err)
+	}
+
+	var got Loop
+	d := &decoder{r: &buf}
+	got.decodeCompressed(d, MaxLevel)
+	if d.err != nil {
+		t.Fatalf("Loop.decodeCompressed(full loop) = %v, want nil", d.err)
+	}
+	if !got.IsFull() {
+		t.Errorf("decoded loop IsFull() = false, want true")
 	}
 }
 

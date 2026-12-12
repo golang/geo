@@ -15,6 +15,7 @@
 package s2
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -291,7 +292,12 @@ func (l *Loop) Contains(o *Loop) bool {
 		return false
 	}
 
-	// Special cases to handle either loop being empty or full.
+	// Special cases to handle empty, full, or zero-vertex decoded loops.
+	if len(l.vertices) == 0 || len(o.vertices) == 0 {
+		lFull := l.IsFull() || (len(l.vertices) == 0 && l.originInside)
+		oEmpty := o.IsEmpty() || (len(o.vertices) == 0 && !o.originInside)
+		return lFull || oEmpty
+	}
 	if l.isEmptyOrFull() || o.isEmptyOrFull() {
 		return l.IsFull() || o.IsEmpty()
 	}
@@ -334,6 +340,11 @@ func (l *Loop) Intersects(o *Loop) bool {
 	// where both loops enclose less than half of the sphere.
 	if !l.bound.Intersects(o.bound) {
 		return false
+	}
+	if len(l.vertices) == 0 || len(o.vertices) == 0 {
+		lEmpty := l.IsEmpty() || (len(l.vertices) == 0 && !l.originInside)
+		oEmpty := o.IsEmpty() || (len(o.vertices) == 0 && !o.originInside)
+		return !lEmpty && !oEmpty
 	}
 
 	// Check whether there are any edge crossings, and also check the loop
@@ -443,7 +454,13 @@ func (l *Loop) compareBoundary(o *Loop) int {
 	if l.IsFull() {
 		return 1
 	}
-	if o.IsFull() {
+	if len(l.vertices) == 0 {
+		if l.originInside {
+			return 1
+		}
+		return -1
+	}
+	if o.IsFull() || len(o.vertices) == 0 {
 		return -1
 	}
 
@@ -588,6 +605,9 @@ func (l *Loop) NumVertices() int {
 // This method does not use the ShapeIndex, so it is only preferable below a certain
 // size of loop.
 func (l *Loop) bruteForceContainsPoint(p Point) bool {
+	if len(l.vertices) == 0 {
+		return l.originInside
+	}
 	origin := OriginPoint()
 	inside := l.originInside
 	crosser := NewChainEdgeCrosser(origin, p, l.Vertex(0))
@@ -758,6 +778,9 @@ func RegularLoopForFrame(frame matrix3x3, radius s1.Angle, numVertices int) *Loo
 func (l *Loop) CanonicalFirstVertex() (firstIdx, direction int) {
 	firstIdx = 0
 	n := len(l.vertices)
+	if n == 0 {
+		return 0, 1
+	}
 	for i := 1; i < n; i++ {
 		if l.Vertex(i).Cmp(l.Vertex(firstIdx).Vector) == -1 {
 			firstIdx = i
@@ -1191,7 +1214,7 @@ func (l *Loop) Area() float64 {
 	// based on this method.) If the two methods disagree, we return either 0
 	// or 4*pi based on the result of IsNormalized. Otherwise we return the
 	// area that we computed originally.
-	if l.isEmptyOrFull() {
+	if l.isEmptyOrFull() || len(l.vertices) == 0 {
 		if l.ContainsOrigin() {
 			return 4 * math.Pi
 		}
@@ -1380,6 +1403,12 @@ func (l *Loop) compressedEncodingProperties() uint64 {
 func (l *Loop) decodeCompressed(d *decoder, snapLevel int) {
 	nvertices := d.readUvarint()
 	if d.err != nil {
+		return
+	}
+	// Unlike lossless Loop.decode, compressed loops represent empty and full
+	// loops as single-vertex sentinels (matching C++ S2Loop::DecodeCompressed).
+	if nvertices == 0 {
+		d.err = errors.New("compressed loop must have at least one vertex")
 		return
 	}
 	if nvertices > maxEncodedVertices {
@@ -1833,7 +1862,10 @@ func (l *Loop) containsNonCrossingBoundary(other *Loop, reverseOther bool) bool 
 	if l.IsFull() {
 		return true
 	}
-	if other.IsFull() {
+	if len(l.vertices) == 0 {
+		return l.originInside
+	}
+	if other.IsFull() || len(other.vertices) == 0 {
 		return false
 	}
 
