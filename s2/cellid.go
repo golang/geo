@@ -499,7 +499,11 @@ func (ci *CellID) Decode(r io.Reader) error {
 }
 
 func (ci *CellID) decode(d *decoder) {
-	*ci = CellID(d.readUint64())
+	id := d.readUint64()
+	if d.err != nil {
+		return
+	}
+	*ci = CellID(id)
 }
 
 // TODO: the methods below are not exported yet.  Settle on the entire API design

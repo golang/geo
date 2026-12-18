@@ -1278,7 +1278,6 @@ func (l Loop) encode(e *encoder) {
 // coordinates, and invalid bounding rectangles; callers decoding untrusted
 // input should still call Validate for full geometric validation.
 func (l *Loop) Decode(r io.Reader) error {
-	*l = Loop{}
 	d := &decoder{r: asByteReader(r)}
 	l.decode(d)
 	return d.err
@@ -1304,19 +1303,25 @@ func (l *Loop) decode(d *decoder) {
 		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
 		return
 	}
-	l.vertices = decodePointsLossless(d, int(nvertices))
+	vertices := decodePointsLossless(d, int(nvertices))
 	if d.err != nil {
 		return
 	}
-	l.originInside = d.readBool()
-	l.depth = int(d.readUint32())
-	l.bound.decode(d)
+	origInside := d.readBool()
+	depth := int(d.readUint32())
+	var bound Rect
+	bound.decode(d)
 	if d.err != nil {
 		return
 	}
-	l.subregionBound = ExpandForSubregions(l.bound)
-
-	l.index = NewShapeIndex()
+	*l = Loop{
+		vertices:       vertices,
+		originInside:   origInside,
+		depth:          depth,
+		bound:          bound,
+		subregionBound: ExpandForSubregions(bound),
+		index:          NewShapeIndex(),
+	}
 	l.index.Add(l)
 }
 

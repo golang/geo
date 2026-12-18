@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/golang/geo/r1"
@@ -1906,12 +1907,17 @@ func TestLoopDecodeStopsOnTruncatedVertices(t *testing.T) {
 		{name: "truncated_in_bound", cutLen: len(raw) - 4},
 	}
 
+	wantUnchanged := LoopFromPoints(parsePoints("20:20, 20:30, 30:20"))
+	wantUnchanged.depth = 2
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var got Loop
+			got := *wantUnchanged
 			err := got.Decode(bytes.NewReader(raw[:tc.cutLen]))
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 				t.Errorf("Loop.Decode(len=%d) error = %v, want io.EOF or io.ErrUnexpectedEOF", tc.cutLen, err)
+			}
+			if got.index != wantUnchanged.index || !reflect.DeepEqual(got, *wantUnchanged) {
+				t.Errorf("Loop.Decode(len=%d) modified receiver on error: got %+v, want %+v", tc.cutLen, got, *wantUnchanged)
 			}
 		})
 	}
