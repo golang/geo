@@ -1152,10 +1152,8 @@ func (p *Polygon) Decode(r io.Reader) error {
 const maxEncodedLoops = 10000000
 
 func (p *Polygon) decode(d *decoder) {
-	*p = Polygon{}
 	d.readUint8() // Ignore irrelevant serialized owns_loops_ value.
-
-	p.hasHoles = d.readBool()
+	hasHoles := d.readBool()
 
 	// Polygons with no loops are explicitly allowed here: a newly created
 	// polygon has zero loops and such polygons encode and decode properly.
@@ -1167,22 +1165,30 @@ func (p *Polygon) decode(d *decoder) {
 		d.err = fmt.Errorf("too many loops (%d; max is %d)", nloops, maxEncodedLoops)
 		return
 	}
-	p.loops = make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
+	loops := make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
+	numVertices := 0
 	for range nloops {
 		l := new(Loop)
 		l.decode(d)
 		if d.err != nil {
 			return
 		}
-		p.loops = append(p.loops, l)
-		p.numVertices += len(l.vertices)
+		loops = append(loops, l)
+		numVertices += len(l.vertices)
 	}
 
-	p.bound.decode(d)
+	var bound Rect
+	bound.decode(d)
 	if d.err != nil {
 		return
 	}
-	p.subregionBound = ExpandForSubregions(p.bound)
+	*p = Polygon{
+		loops:          loops,
+		hasHoles:       hasHoles,
+		numVertices:    numVertices,
+		bound:          bound,
+		subregionBound: ExpandForSubregions(bound),
+	}
 	p.initEdgesAndIndex()
 }
 
@@ -1205,15 +1211,17 @@ func (p *Polygon) decodeCompressed(d *decoder) {
 		d.err = fmt.Errorf("too many loops (%d; max is %d)", nloops, maxEncodedLoops)
 		return
 	}
-	p.loops = make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
+	loops := make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
 	for range nloops {
 		l := new(Loop)
 		l.decodeCompressed(d, snapLevel)
 		if d.err != nil {
 			return
 		}
-		p.loops = append(p.loops, l)
+		loops = append(loops, l)
 	}
+	// Reset *p so initEdgesAndIndex returning early for full polygons does not leave a stale index.
+	*p = Polygon{loops: loops}
 	p.initLoopProperties()
 }
 

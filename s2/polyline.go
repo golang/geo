@@ -419,7 +419,11 @@ func (p *Polyline) decodeLossless(d *decoder) {
 		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
 		return
 	}
-	*p = decodePointsLossless(d, int(nvertices))
+	pts := decodePointsLossless(d, int(nvertices))
+	if d.err != nil {
+		return
+	}
+	*p = pts
 }
 
 func (p *Polyline) decodeCompressed(d *decoder) {
@@ -445,7 +449,11 @@ func (p *Polyline) decodeCompressed(d *decoder) {
 		*p = Polyline{}
 		return
 	}
-	*p = decodePointsCompressed(d, snapLevel, int(nvertices))
+	pts := decodePointsCompressed(d, snapLevel, int(nvertices))
+	if d.err != nil {
+		return
+	}
+	*p = pts
 }
 
 // Project returns a point on the polyline that is closest to the given point,
