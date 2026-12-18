@@ -724,6 +724,51 @@ func TestPolylineDecodeCompressedCellLevelTooHigh(t *testing.T) {
 	}
 }
 
+func TestPolylineDecodePreservesReceiverOnError(t *testing.T) {
+	src := PolylineFromLatLngs([]LatLng{
+		LatLngFromDegrees(0, 0),
+		LatLngFromDegrees(0, 10),
+	})
+	var losslessBuf bytes.Buffer
+	if err := src.Encode(&losslessBuf); err != nil {
+		t.Fatalf("Polyline.Encode() = %v, want nil", err)
+	}
+	lossless := losslessBuf.Bytes()
+
+	var compressedBuf bytes.Buffer
+	e := &encoder{w: &compressedBuf}
+	src.encodeCompressed(e, MaxLevel)
+	if e.err != nil {
+		t.Fatalf("Polyline.encodeCompressed() = %v, want nil", e.err)
+	}
+	compressed := compressedBuf.Bytes()
+
+	tests := []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "lossless_truncated", payload: lossless[:len(lossless)-1]},
+		{name: "compressed_truncated", payload: compressed[:len(compressed)-1]},
+		{name: "unknown_version", payload: []byte{0x05}},
+	}
+
+	want := PolylineFromLatLngs([]LatLng{
+		LatLngFromDegrees(20, 20),
+		LatLngFromDegrees(30, 30),
+	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := want
+			if err := got.Decode(bytes.NewReader(tc.payload)); err == nil {
+				t.Fatalf("Polyline.Decode() = nil, want error")
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("Polyline.Decode() modified receiver to %v, want unchanged %v", got, want)
+			}
+		})
+	}
+}
+
 func TestPolylineDecodeRejectsUnknownVersion(t *testing.T) {
 	encoded := []byte{0x05, 0x00, 0x00}
 	var p Polyline

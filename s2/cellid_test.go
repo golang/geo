@@ -15,7 +15,10 @@
 package s2
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"testing"
@@ -1043,6 +1046,26 @@ func TestCellIDCenterFaceSiTi(t *testing.T) {
 		}
 		if want != ti&mask {
 			t.Errorf("Level Offset: %d. %b != %b", test.levelOffset, want, ti&mask)
+		}
+	}
+}
+
+func TestCellIDDecodeTruncated(t *testing.T) {
+	var buf bytes.Buffer
+	if err := CellIDFromFace(2).Encode(&buf); err != nil {
+		t.Fatalf("CellID.Encode() = %v, want nil", err)
+	}
+	raw := buf.Bytes()
+
+	wantUnchanged := CellIDFromFace(4)
+	for cutLen := range len(raw) {
+		got := wantUnchanged
+		err := got.Decode(bytes.NewReader(raw[:cutLen]))
+		if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("CellID.Decode(len=%d) = %v, want io.EOF or io.ErrUnexpectedEOF", cutLen, err)
+		}
+		if got != wantUnchanged {
+			t.Errorf("CellID.Decode(len=%d) modified receiver to %v, want unchanged %v", cutLen, got, wantUnchanged)
 		}
 	}
 }
