@@ -20,6 +20,7 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"reflect"
 	"runtime"
 	"testing"
 
@@ -1330,6 +1331,73 @@ func TestPolygonDecodeTruncated(t *testing.T) {
 				t.Errorf("Polygon.Decode(%x) allocated %d bytes, want <= %d", tc.payload, alloc, maxAllowedAlloc)
 			}
 		})
+	}
+}
+
+func TestPolygonDecodePreservesReceiverOnError(t *testing.T) {
+	var losslessBuf bytes.Buffer
+	if err := near01Polygon.Encode(&losslessBuf); err != nil {
+		t.Fatalf("Polygon.Encode() = %v, want nil", err)
+	}
+	lossless := losslessBuf.Bytes()
+
+	var compressedBuf bytes.Buffer
+	e := &encoder{w: &compressedBuf}
+	vs := make([]xyzFaceSiTi, 0, near01Polygon.numVertices)
+	for _, l := range near01Polygon.loops {
+		vs = append(vs, l.xyzFaceSiTiVertices()...)
+	}
+	near01Polygon.encodeCompressed(e, MaxLevel, vs)
+	if e.err != nil {
+		t.Fatalf("Polygon.encodeCompressed() = %v, want nil", e.err)
+	}
+	compressed := compressedBuf.Bytes()
+
+	tests := []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "lossless_truncated_in_header", payload: lossless[:3]},
+		{name: "lossless_truncated_in_bound", payload: lossless[:len(lossless)-4]},
+		{name: "compressed_truncated_in_header", payload: compressed[:2]},
+		{name: "compressed_truncated_in_loop", payload: compressed[:len(compressed)-1]},
+	}
+
+	want := PolygonFromLoops([]*Loop{LoopFromPoints(parsePoints("20:20, 20:30, 30:20"))})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := *want
+			if err := got.Decode(bytes.NewReader(tc.payload)); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("Polygon.Decode() = %v, want io.EOF or io.ErrUnexpectedEOF", err)
+			}
+			if got.index != want.index || !reflect.DeepEqual(got, *want) {
+				t.Errorf("Polygon.Decode() modified receiver on error: got %+v, want %+v", got, *want)
+			}
+		})
+	}
+}
+
+func TestPolygonDecodeCompressedFullClearsIndex(t *testing.T) {
+	full := FullPolygon()
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	full.encodeCompressed(e, MaxLevel, full.loops[0].xyzFaceSiTiVertices())
+	if e.err != nil {
+		t.Fatalf("Polygon.encodeCompressed() = %v, want nil", e.err)
+	}
+
+	got := PolygonFromLoops([]*Loop{LoopFromPoints(parsePoints("20:20, 20:30, 30:20"))})
+	if got.index == nil {
+		t.Fatalf("precondition: non-full polygon has nil index")
+	}
+	if err := got.Decode(&buf); err != nil {
+		t.Fatalf("Polygon.Decode() = %v, want nil", err)
+	}
+	if !got.IsFull() {
+		t.Errorf("Polygon.Decode().IsFull() = false, want true")
+	}
+	if got.index != nil {
+		t.Errorf("Polygon.Decode() left stale index on full polygon")
 	}
 }
 
