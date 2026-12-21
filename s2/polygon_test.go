@@ -407,6 +407,28 @@ func TestPolygonIsValidLoopNestingInvalid(t *testing.T) {
 
 func TestPolygonParent(t *testing.T) {
 	p1 := PolygonFromLoops([]*Loop{{}})
+	// Nested hierarchy:
+	//   0: outer1 (depth 0)
+	//   1:   hole1 (depth 1)
+	//   2:     island (depth 2)
+	//   3:   hole2 (depth 1)
+	//   4: outer2 (depth 0)
+	//   5:   hole3 (depth 1)
+	nested := makePolygon(
+		"0:0, 0:20, 20:20, 20:0; "+
+			"2:2, 2:8, 8:8, 8:2; "+
+			"4:4, 4:6, 6:6, 6:4; "+
+			"12:2, 12:8, 18:8, 18:2; "+
+			"0:30, 0:40, 10:40, 10:30; "+
+			"2:32, 2:38, 8:38, 8:32;",
+		true,
+	)
+	if err := nested.Validate(); err != nil {
+		t.Fatalf("nested polygon is invalid: %v", err)
+	}
+	if got, want := nested.NumLoops(), 6; got != want {
+		t.Fatalf("nested.NumLoops() = %d, want %d", got, want)
+	}
 	tests := []struct {
 		p    *Polygon
 		have int
@@ -415,9 +437,12 @@ func TestPolygonParent(t *testing.T) {
 	}{
 		{fullPolygon, 0, -1, false},
 		{p1, 0, -1, false},
-
-		// TODO: When multiple loops are supported, add more test cases to
-		// more fully show the parent levels.
+		{nested, 0, -1, false},
+		{nested, 1, 0, true},
+		{nested, 2, 1, true},
+		{nested, 3, 0, true},
+		{nested, 4, -1, false},
+		{nested, 5, 4, true},
 	}
 
 	for _, test := range tests {
