@@ -1979,12 +1979,15 @@ func TestLoopDecodeRejectsTooManyVertices(t *testing.T) {
 func TestLoopDecodeValidRoundTrip(t *testing.T) {
 	nonzeroDepth := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
 	nonzeroDepth.depth = 2
+	maxInt32Depth := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	maxInt32Depth.depth = math.MaxInt32
 	tests := []struct {
 		name string
 		loop *Loop
 	}{
 		{name: "triangle", loop: LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))},
 		{name: "nonzero_depth", loop: nonzeroDepth},
+		{name: "max_int32_depth", loop: maxInt32Depth},
 		{name: "empty_loop", loop: EmptyLoop()},
 		{name: "full_loop", loop: FullLoop()},
 		{name: "zero_value_loop", loop: &Loop{}},
@@ -2073,6 +2076,123 @@ func TestLoopZeroVertexCanonicalFirstVertex(t *testing.T) {
 	var l Loop
 	if idx, dir := l.CanonicalFirstVertex(); idx != 0 || dir != 1 {
 		t.Errorf("CanonicalFirstVertex() = (%d, %d), want (0, 1)", idx, dir)
+	}
+}
+
+func TestLoopDecodeRejectsInvalidDepth(t *testing.T) {
+	tests := []struct {
+		name  string
+		depth uint32
+	}{
+		{name: "above_max_int32", depth: math.MaxInt32 + 1},
+		{name: "max_uint32", depth: math.MaxUint32},
+	}
+
+	src := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+	wantUnchanged := LoopFromPoints(parsePoints("20:20, 20:30, 30:20"))
+	wantUnchanged.depth = 2
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			e := &encoder{w: &buf}
+			e.writeInt8(encodingVersion)
+			e.writeUint32(uint32(len(src.vertices)))
+			for _, v := range src.vertices {
+				e.writeFloat64(v.X)
+				e.writeFloat64(v.Y)
+				e.writeFloat64(v.Z)
+			}
+			e.writeBool(src.originInside)
+			e.writeUint32(tc.depth)
+			src.bound.encode(e)
+			if e.err != nil {
+				t.Fatalf("encoding test fixture failed: %v", e.err)
+			}
+
+			got := *wantUnchanged
+			err := got.Decode(bytes.NewReader(buf.Bytes()))
+			if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("Loop.Decode(depth=%d) = %v, want non-EOF validation error", tc.depth, err)
+			}
+			if got.index != wantUnchanged.index || !reflect.DeepEqual(got, *wantUnchanged) {
+				t.Errorf("Loop.Decode(depth=%d) modified receiver on error: got %+v, want %+v", tc.depth, got, *wantUnchanged)
+			}
+		})
+	}
+}
+
+func TestLoopDecodeCompressedRejectsInvalidDepth(t *testing.T) {
+	tests := []struct {
+		name  string
+		depth uint64
+	}{
+		{name: "above_max_int32", depth: math.MaxInt32 + 1},
+		{name: "max_uint32", depth: math.MaxUint32},
+		{name: "uint32_wrap", depth: 1 << 32},
+		{name: "high_bit_uint64", depth: 1 << 63},
+		{name: "max_uint64", depth: math.MaxUint64},
+	}
+
+	src := FullLoop()
+	wantUnchanged := LoopFromPoints(parsePoints("20:20, 20:30, 30:20"))
+	wantUnchanged.depth = 2
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			e := &encoder{w: &buf}
+			e.writeUvarint(uint64(len(src.vertices)))
+			encodePointsCompressed(e, src.xyzFaceSiTiVertices(), 0)
+			e.writeUvarint(0)        // properties
+			e.writeUvarint(tc.depth) // depth
+			if e.err != nil {
+				t.Fatalf("encoding test fixture failed: %v", e.err)
+			}
+
+			got := *wantUnchanged
+			d := &decoder{r: bytes.NewReader(buf.Bytes())}
+			got.decodeCompressed(d, 0)
+			if d.err == nil || errors.Is(d.err, io.EOF) || errors.Is(d.err, io.ErrUnexpectedEOF) {
+				t.Fatalf("decodeCompressed(depth=%d) = %v, want non-EOF validation error", tc.depth, d.err)
+			}
+			if got.index != wantUnchanged.index || !reflect.DeepEqual(got, *wantUnchanged) {
+				t.Errorf("decodeCompressed(depth=%d) modified receiver on error: got %+v, want %+v", tc.depth, got, *wantUnchanged)
+			}
+		})
+	}
+}
+
+func TestLoopDecodeCompressedPreservesValidDepth(t *testing.T) {
+	tests := []struct {
+		name  string
+		depth int
+	}{
+		{name: "zero_depth", depth: 0},
+		{name: "small_depth", depth: 5},
+		{name: "max_int32_depth", depth: math.MaxInt32},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src := LoopFromPoints(parsePoints("0:0, 0:10, 10:0"))
+			src.depth = tc.depth
+
+			var buf bytes.Buffer
+			e := &encoder{w: &buf}
+			src.encodeCompressed(e, MaxLevel, src.xyzFaceSiTiVertices())
+			if e.err != nil {
+				t.Fatalf("encodeCompressed() error = %v, want nil", e.err)
+			}
+
+			var got Loop
+			d := &decoder{r: bytes.NewReader(buf.Bytes())}
+			got.decodeCompressed(d, MaxLevel)
+			if d.err != nil {
+				t.Fatalf("decodeCompressed(depth=%d) error = %v, want nil", tc.depth, d.err)
+			}
+			if got.depth != src.depth {
+				t.Errorf("got.depth = %d, want %d", got.depth, src.depth)
+			}
+		})
 	}
 }
 
