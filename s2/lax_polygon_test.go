@@ -270,6 +270,90 @@ func TestLaxPolygonShapeInvertedLoops(t *testing.T) {
 	}
 }
 
+func TestLaxPolygonChainPosition(t *testing.T) {
+	tests := []struct {
+		name  string
+		loops [][]Point
+	}{
+		{
+			name: "single_loop",
+			loops: [][]Point{
+				parsePoints("0:0, 0:1, 1:1, 1:0"),
+			},
+		},
+		{
+			name: "multi_loop",
+			loops: [][]Point{
+				parsePoints("0:0, 0:3, 3:3"),
+				parsePoints("10:10, 10:14, 14:14, 14:10"),
+				parsePoints("20:20, 20:25, 23:26, 25:25, 25:20"),
+			},
+		},
+		{
+			name: "degenerate_and_many_loops",
+			loops: [][]Point{
+				parsePoints("0:0, 0:3, 3:3"),
+				parsePoints("5:5"),
+				parsePoints("6:6, 7:7"),
+				parsePoints("10:10, 10:11, 11:11"),
+				parsePoints("20:20, 20:21, 21:21"),
+			},
+		},
+		{
+			name: "trailing_empty_loop",
+			loops: [][]Point{
+				parsePoints("0:0, 0:1, 1:1"),
+				{},
+			},
+		},
+		{
+			name: "skips_empty_loops",
+			loops: [][]Point{
+				{},
+				{},
+				parsePoints("0:0, 0:1, 1:1"),
+				{},
+				{},
+				parsePoints("2:2, 2:3, 3:3, 3:2"),
+				{},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			shape := LaxPolygonFromPoints(tc.loops)
+			e := 0
+			for chainID, loop := range tc.loops {
+				for offset := range loop {
+					edgeID := e
+					e++
+					pos := shape.ChainPosition(edgeID)
+					want := ChainPosition{ChainID: chainID, Offset: offset}
+					if pos != want {
+						t.Errorf("shape.ChainPosition(%d) = %+v, want %+v", edgeID, pos, want)
+						continue
+					}
+					if got := shape.Chain(pos.ChainID).Start + pos.Offset; got != edgeID {
+						t.Errorf("shape.Chain(%d).Start + %d = %d, want %d", pos.ChainID, pos.Offset, got, edgeID)
+					}
+					if pos.ChainID+1 < shape.NumChains() {
+						if nextStart := shape.Chain(pos.ChainID + 1).Start; nextStart <= edgeID {
+							t.Errorf("shape.Chain(%d).Start = %d, want > %d", pos.ChainID+1, nextStart, edgeID)
+						}
+					}
+					if got, wantEdge := shape.ChainEdge(pos.ChainID, pos.Offset), shape.Edge(edgeID); got != wantEdge {
+						t.Errorf("shape.ChainEdge(%d, %d) = %v, want %v", pos.ChainID, pos.Offset, got, wantEdge)
+					}
+				}
+			}
+			if e != shape.NumEdges() {
+				t.Errorf("visited %d edges, want %d", e, shape.NumEdges())
+			}
+		})
+	}
+}
+
 // TODO(roberts): Remaining to port:
 // LaxPolygonManyLoopPolygon
 // LaxPolygonMultiLoopS2Polygon
