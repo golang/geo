@@ -643,6 +643,30 @@ func TestRectCellOps(t *testing.T) {
 			contains:   false,
 			intersects: false,
 		},
+		// The northern edge of face 0 reaches a latitude of 45 degrees in the
+		// middle, but only 43.2 degrees at a longitude of +/-20 degrees. This
+		// rectangle intersects the middle of that edge, and neither region
+		// contains a vertex of the other one.
+		{
+			r:          rectFromDegrees(44, -20, 60, 20),
+			c:          CellFromCellID(CellIDFromFace(0)),
+			contains:   false,
+			intersects: true,
+		},
+		// The same for the southern edge.
+		{
+			r:          rectFromDegrees(-60, -20, -44, 20),
+			c:          CellFromCellID(CellIDFromFace(0)),
+			contains:   false,
+			intersects: true,
+		},
+		// This rectangle is just north of the edge.
+		{
+			r:          rectFromDegrees(45.1, -20, 60, 20),
+			c:          CellFromCellID(CellIDFromFace(0)),
+			contains:   false,
+			intersects: false,
+		},
 		// Rectangle consisting of a single point.
 		{
 			r:          rectFromDegrees(4, 4, 4, 4),
