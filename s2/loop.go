@@ -1315,7 +1315,14 @@ func (l *Loop) decode(d *decoder) {
 		return
 	}
 	origInside := d.readBool()
-	depth := int(d.readUint32())
+	depth := d.readUint32()
+	if d.err != nil {
+		return
+	}
+	if depth > math.MaxInt32 {
+		d.err = fmt.Errorf("loop depth %d exceeds maximum %d", depth, math.MaxInt32)
+		return
+	}
 	var bound Rect
 	bound.decode(d)
 	if d.err != nil {
@@ -1324,7 +1331,7 @@ func (l *Loop) decode(d *decoder) {
 	*l = Loop{
 		vertices:       vertices,
 		originInside:   origInside,
-		depth:          depth,
+		depth:          int(depth),
 		bound:          bound,
 		subregionBound: ExpandForSubregions(bound),
 		index:          NewShapeIndex(),
@@ -1408,6 +1415,10 @@ func (l *Loop) decodeCompressed(d *decoder, snapLevel int) {
 	properties := d.readUvarint()
 	depth := d.readUvarint()
 	if d.err != nil {
+		return
+	}
+	if depth > math.MaxInt32 {
+		d.err = fmt.Errorf("loop depth %d exceeds maximum %d", depth, math.MaxInt32)
 		return
 	}
 
