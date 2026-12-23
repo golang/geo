@@ -1409,7 +1409,7 @@ func (s *ShapeIndex) absorbIndexCell(p *PaddedCell, iter *ShapeIndexIterator, ed
 	t.saveAndClearStateBefore(s.pendingAdditionsPos)
 
 	// Create a faceEdge for each edge in this cell that isn't being removed.
-	var faceEdges []*faceEdge
+	var faceEdges []faceEdge
 	trackerMoved := false
 
 	cell := iter.IndexCell()
@@ -1427,7 +1427,7 @@ func (s *ShapeIndex) absorbIndexCell(p *PaddedCell, iter *ShapeIndexIterator, ed
 		// cell is inside the shape, but we only know whether the center of the
 		// cell is inside the shape, so we need to test all the edges against the
 		// line segment from the cell center to the entry vertex.
-		edge := &faceEdge{
+		edge := faceEdge{
 			shapeID:     shapeID,
 			hasInterior: shape.Dimension() == 2,
 		}
@@ -1445,30 +1445,28 @@ func (s *ShapeIndex) absorbIndexCell(p *PaddedCell, iter *ShapeIndexIterator, ed
 			}
 		}
 		for i := range numClipped {
-			// Each edge needs its own faceEdge, since faceEdges holds pointers.
-			fe := *edge
-			fe.edgeID = clipped.edges[i]
-			fe.edge = shape.Edge(fe.edgeID)
-			fe.MaxLevel = maxLevelForEdge(fe.edge)
-			if fe.hasInterior {
-				t.testEdge(shapeID, fe.edge)
+			edge.edgeID = clipped.edges[i]
+			edge.edge = shape.Edge(edge.edgeID)
+			edge.MaxLevel = maxLevelForEdge(edge.edge)
+			if edge.hasInterior {
+				t.testEdge(shapeID, edge.edge)
 			}
 			var ok bool
-			fe.a, fe.b, ok = ClipToPaddedFace(fe.edge.V0, fe.edge.V1, p.id.Face(), cellPadding)
+			edge.a, edge.b, ok = ClipToPaddedFace(edge.edge.V0, edge.edge.V1, p.id.Face(), cellPadding)
 			if !ok {
 				panic("invariant failure in ShapeIndex")
 			}
-			faceEdges = append(faceEdges, &fe)
+			faceEdges = append(faceEdges, edge)
 		}
 	}
 	// Now create a clippedEdge for each faceEdge, and put them in "new_edges".
-	var newEdges []*clippedEdge
-	for _, faceEdge := range faceEdges {
-		clipped := &clippedEdge{
-			faceEdge: faceEdge,
-			bound:    clippedEdgeBound(faceEdge.a, faceEdge.b, p.bound),
-		}
-		newEdges = append(newEdges, clipped)
+	newEdges := make([]*clippedEdge, 0, len(faceEdges))
+	for i := range faceEdges {
+		fe := &faceEdges[i]
+		newEdges = append(newEdges, &clippedEdge{
+			faceEdge: fe,
+			bound:    clippedEdgeBound(fe.a, fe.b, p.bound),
+		})
 	}
 
 	// Discard any edges from "edges" that are being removed, and append the
