@@ -282,6 +282,82 @@ func TestEdgeQueryMultiFace(t *testing.T) {
 // ShapeIndex generators that can be used.
 type shapeIndexGeneratorFunc func(c Cap, numEdges int, index *ShapeIndex)
 
+func TestEdgeQueryCallsAreIndependent(t *testing.T) {
+	degrees := func(d float64) s1.ChordAngle {
+		return s1.ChordAngleFromAngle(s1.Angle(d) * s1.Degree)
+	}
+
+	// The first edge that each query looks at isn't the one it should report, so
+	// that a query that stops too early gets the wrong distance.
+	index := makeShapeIndex("0:0 | 0:1 | 0:2 # #")
+	tests := []struct {
+		desc     string
+		newQuery func(*ShapeIndex, *EdgeQueryOptions) *EdgeQuery
+		newOpts  func() *EdgeQueryOptions
+		target   distanceTarget
+		want     float64
+	}{
+		{
+			desc:     "closest to a point",
+			newQuery: NewClosestEdgeQuery,
+			newOpts:  NewClosestEdgeQueryOptions,
+			target:   NewMinDistanceToPointTarget(parsePoint("0:10")),
+			want:     8,
+		},
+		{
+			desc:     "closest to a shape index",
+			newQuery: NewClosestEdgeQuery,
+			newOpts:  NewClosestEdgeQueryOptions,
+			target:   NewMinDistanceToShapeIndexTarget(makeShapeIndex("0:10 | 0:9 # #")),
+			want:     7,
+		},
+		{
+			desc:     "furthest from a point",
+			newQuery: NewFurthestEdgeQuery,
+			newOpts:  NewFurthestEdgeQueryOptions,
+			target:   NewMaxDistanceToPointTarget(parsePoint("0:-10")),
+			want:     12,
+		},
+		{
+			desc:     "furthest from a shape index",
+			newQuery: NewFurthestEdgeQuery,
+			newOpts:  NewFurthestEdgeQueryOptions,
+			target:   NewMaxDistanceToShapeIndexTarget(makeShapeIndex("0:-10 | 0:-11 # #")),
+			want:     13,
+		},
+	}
+
+	// IsDistanceGreater isn't listed because it only calls IsDistanceLess.
+	calls := []struct {
+		desc string
+		call func(query *EdgeQuery, target distanceTarget)
+	}{
+		{"FindEdges", func(query *EdgeQuery, target distanceTarget) { query.FindEdges(target) }},
+		{"Distance", func(query *EdgeQuery, target distanceTarget) { query.Distance(target) }},
+		{"IsDistanceLess(5)", func(query *EdgeQuery, target distanceTarget) { query.IsDistanceLess(target, degrees(5)) }},
+		{"IsDistanceLess(20)", func(query *EdgeQuery, target distanceTarget) { query.IsDistanceLess(target, degrees(20)) }},
+	}
+
+	for _, test := range tests {
+		for _, first := range calls {
+			opts := test.newOpts()
+			wantOpts := *opts.common
+			query := test.newQuery(index, opts)
+
+			first.call(query, test.target)
+			if got := query.Distance(test.target).Angle().Degrees(); !float64Near(got, test.want, 1e-13) {
+				t.Errorf("%s: Distance after %s = %v, want %v", test.desc, first.desc, got, test.want)
+			}
+			if got, want := len(query.FindEdges(test.target)), 3; got != want {
+				t.Errorf("%s: FindEdges after %s and Distance found %d edges, want %d", test.desc, first.desc, got, want)
+			}
+			if got := *opts.common; got != wantOpts {
+				t.Errorf("%s: options after %s and Distance = %+v, want %+v", test.desc, first.desc, got, wantOpts)
+			}
+		}
+	}
+}
+
 // loopShapeIndexGenerator generates a regular loop that approximately fills
 // the given Cap.
 //
