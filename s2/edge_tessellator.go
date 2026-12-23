@@ -195,8 +195,10 @@ type EdgeTessellator struct {
 // NewEdgeTessellator creates a new edge tessellator for the given projection and tolerance.
 func NewEdgeTessellator(p Projection, tolerance s1.Angle) *EdgeTessellator {
 	return &EdgeTessellator{
-		projection:      p,
-		scaledTolerance: s1.ChordAngleFromAngle(max(tolerance, minTessellationTolerance)),
+		projection: p,
+		// Rather than scaling the error estimate as described above, instead we
+		// scale the tolerance. See the algorithm description at the top of this file.
+		scaledTolerance: s1.ChordAngleFromAngle(tessellationScaleFactor * max(tolerance, minTessellationTolerance)),
 	}
 }
 
