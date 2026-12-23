@@ -1501,7 +1501,7 @@ type loopCrosser struct {
 	bCrossingTarget crossingTarget
 
 	// state maintained by startEdge and edgeCrossesCell.
-	crosser    *EdgeCrosser
+	crosser    EdgeCrosser
 	aj, bjPrev int
 
 	// temporary data declared here to avoid repeated memory allocations.
@@ -1532,7 +1532,7 @@ func newLoopCrosser(a, b *Loop, relation loopRelation, swapped bool) *loopCrosse
 
 // startEdge sets the crossers state for checking the given edge of loop A.
 func (l *loopCrosser) startEdge(aj int) {
-	l.crosser = NewEdgeCrosser(l.a.Vertex(aj), l.a.Vertex(aj+1))
+	l.crosser.init(l.a.Vertex(aj), l.a.Vertex(aj+1))
 	l.aj = aj
 	l.bjPrev = -2
 }

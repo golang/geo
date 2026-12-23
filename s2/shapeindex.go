@@ -394,7 +394,7 @@ type tracker struct {
 	a          Point
 	b          Point
 	nextCellID CellID
-	crosser    *EdgeCrosser
+	crosser    EdgeCrosser
 	shapeIDs   []int32
 
 	// Shape ids saved by saveAndClearStateBefore. The state is never saved
@@ -453,8 +453,7 @@ func (t *tracker) moveTo(b Point) { t.b = b }
 func (t *tracker) drawTo(b Point) {
 	t.a = t.b
 	t.b = b
-	// TODO: the edge crosser may need an in-place Init method if this gets expensive
-	t.crosser = NewEdgeCrosser(t.a, t.b)
+	t.crosser.init(t.a, t.b)
 }
 
 // testEdge checks if the given edge crosses the current edge, and if so, then
