@@ -164,22 +164,32 @@ type faceRun struct {
 	face, count int
 }
 
-func decodeFaceRun(d *decoder) faceRun {
+// decodeFaceRun decodes a single faceRun with count in [1, maxCount].
+// maxCount must be positive.
+func decodeFaceRun(d *decoder, maxCount int) faceRun {
 	faceAndCount := d.readUvarint()
-	fr := faceRun{
-		face:  int(faceAndCount % NumFaces),
-		count: int(faceAndCount / NumFaces),
+	if d.err != nil {
+		return faceRun{}
 	}
-	if fr.count <= 0 && d.err == nil {
+	count := faceAndCount / NumFaces
+	if count == 0 {
 		d.err = errors.New("non-positive count for face run")
+		return faceRun{}
 	}
-	return fr
+	if count > uint64(maxCount) {
+		d.err = fmt.Errorf("face run count %d exceeds remaining vertices %d", count, maxCount)
+		return faceRun{}
+	}
+	return faceRun{
+		face:  int(faceAndCount % NumFaces),
+		count: int(count),
+	}
 }
 
 func decodeFaces(numVertices int, d *decoder) []faceRun {
 	var frs []faceRun
 	for nparsed := 0; nparsed < numVertices; {
-		fr := decodeFaceRun(d)
+		fr := decodeFaceRun(d, numVertices-nparsed)
 		if d.err != nil {
 			return nil
 		}

@@ -18,8 +18,10 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -395,5 +397,96 @@ func TestDecodePointsCompressedRejectsNonUnitOffCenter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDecodeFacesRejectsInvalidRunCounts(t *testing.T) {
+	tests := []struct {
+		name        string
+		numVertices int
+		codedRuns   []uint64
+	}{
+		{name: "zero_count_face_0", numVertices: 2, codedRuns: []uint64{0}},
+		{name: "zero_count_max_face", numVertices: 2, codedRuns: []uint64{NumFaces - 1}},
+		{name: "exceeds_remaining_single", numVertices: 2, codedRuns: []uint64{NumFaces*3 + 0}},
+		{name: "exceeds_remaining_cumulative", numVertices: 3, codedRuns: []uint64{NumFaces*2 + 0, NumFaces*2 + 1}},
+		{name: "cumulative_int32_overflow", numVertices: 2, codedRuns: []uint64{NumFaces*1 + 0, NumFaces*math.MaxInt32 + 1}},
+		{name: "max_int32_count", numVertices: 2, codedRuns: []uint64{NumFaces*math.MaxInt32 + 0}},
+		{name: "uint32_wrap_count", numVertices: 2, codedRuns: []uint64{NumFaces*((1<<32)+2) + 0}},
+		{name: "max_uint64_coded", numVertices: 2, codedRuns: []uint64{math.MaxUint64}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			e := &encoder{w: &buf}
+			for _, coded := range tc.codedRuns {
+				e.writeUvarint(coded)
+			}
+			if e.err != nil {
+				t.Fatalf("encoding test fixture failed: %v", e.err)
+			}
+
+			d := &decoder{r: bytes.NewReader(buf.Bytes())}
+			frs := decodeFaces(tc.numVertices, d)
+			if d.err == nil || errors.Is(d.err, io.EOF) || errors.Is(d.err, io.ErrUnexpectedEOF) {
+				t.Errorf("decodeFaces(%d) = %v, err = %v; want non-EOF validation error", tc.numVertices, frs, d.err)
+			}
+			if frs != nil {
+				t.Errorf("decodeFaces(%d) = %v, want nil on error", tc.numVertices, frs)
+			}
+		})
+	}
+}
+
+func TestDecodeFacesTruncatedReturnsEOF(t *testing.T) {
+	tests := []struct {
+		name        string
+		numVertices int
+		codedRuns   []uint64
+	}{
+		{name: "empty_input", numVertices: 1},
+		{name: "missing_second_run", numVertices: 2, codedRuns: []uint64{NumFaces*1 + 0}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			e := &encoder{w: &buf}
+			for _, coded := range tc.codedRuns {
+				e.writeUvarint(coded)
+			}
+			if e.err != nil {
+				t.Fatalf("encoding test fixture failed: %v", e.err)
+			}
+
+			d := &decoder{r: bytes.NewReader(buf.Bytes())}
+			frs := decodeFaces(tc.numVertices, d)
+			if !errors.Is(d.err, io.EOF) {
+				t.Errorf("decodeFaces(%d) error = %v, want io.EOF", tc.numVertices, d.err)
+			}
+			if frs != nil {
+				t.Errorf("decodeFaces(%d) = %v, want nil on error", tc.numVertices, frs)
+			}
+		})
+	}
+}
+
+func TestDecodeFacesAcceptsExactRunCounts(t *testing.T) {
+	want := []faceRun{{face: 0, count: 2}, {face: 3, count: 1}}
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	encodeFaces(e, want)
+	if e.err != nil {
+		t.Fatalf("encodeFaces(%v) error = %v, want nil", want, e.err)
+	}
+
+	d := &decoder{r: bytes.NewReader(buf.Bytes())}
+	got := decodeFaces(3, d)
+	if d.err != nil {
+		t.Fatalf("decodeFaces(3) error = %v, want nil", d.err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("decodeFaces(3) = %v, want %v", got, want)
 	}
 }
