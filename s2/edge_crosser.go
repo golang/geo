@@ -53,8 +53,17 @@ type EdgeCrosser struct {
 
 // NewEdgeCrosser returns an EdgeCrosser with the fixed edge AB.
 func NewEdgeCrosser(a, b Point) *EdgeCrosser {
+	e := new(EdgeCrosser)
+	e.init(a, b)
+	return e
+}
+
+// init sets the fixed edge of e to AB. NewEdgeCrosser calls it so that
+// NewEdgeCrosser can be inlined, and then the EdgeCrosser does not escape to
+// the heap when the caller keeps it local.
+func (e *EdgeCrosser) init(a, b Point) {
 	norm := a.PointCross(b)
-	return &EdgeCrosser{
+	*e = EdgeCrosser{
 		a:        a,
 		b:        b,
 		aXb:      Point{a.Cross(b.Vector)},
@@ -108,9 +117,18 @@ func (e *EdgeCrosser) EdgeOrVertexCrossing(c, d Point) bool {
 // whether the first vertex of the current edge is the same as the second vertex of the
 // previous edge.
 func NewChainEdgeCrosser(a, b, c Point) *EdgeCrosser {
-	e := NewEdgeCrosser(a, b)
-	e.RestartAt(c)
+	e := new(EdgeCrosser)
+	e.initChain(a, b, c)
 	return e
+}
+
+// initChain sets the fixed edge of e to AB and starts the chain at C.
+// NewChainEdgeCrosser calls it so that NewChainEdgeCrosser stays under the
+// inlining budget. If RestartAt is inlined into NewChainEdgeCrosser, it goes
+// over the budget.
+func (e *EdgeCrosser) initChain(a, b, c Point) {
+	e.init(a, b)
+	e.RestartAt(c)
 }
 
 // RestartAt sets the current point of the edge crosser to be c.

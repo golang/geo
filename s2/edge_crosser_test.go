@@ -220,3 +220,33 @@ func testCrossing(t *testing.T, msg string, a, b, c, d Point, robust Crossing, e
 // TODO(roberts): Differences from C++:
 // TestEdgeCrosserCollinearEdgesThatDontTouch
 // TestEdgeCrosserCoincidentZeroLengthEdgesThatDontTouch
+
+func BenchmarkCrossingSign(b *testing.B) {
+	a, c := parsePoint("0:-1"), parsePoint("-1:0")
+	bb, d := parsePoint("0:1"), parsePoint("1:0")
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		CrossingSign(a, bb, c, d)
+	}
+}
+
+func BenchmarkEdgeOrVertexCrossing(b *testing.B) {
+	a, c := parsePoint("0:-1"), parsePoint("-1:0")
+	bb, d := parsePoint("0:1"), parsePoint("1:0")
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		EdgeOrVertexCrossing(a, bb, c, d)
+	}
+}
+
+func BenchmarkEdgeCrosserChainCrossingSign(b *testing.B) {
+	a, bb := parsePoint("0:-1"), parsePoint("0:1")
+	chain := parsePoints("-1:0, 1:0, -1:0.5, 1:0.5, -1:-0.5, 1:-0.5")
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		crosser := NewChainEdgeCrosser(a, bb, chain[0])
+		for _, p := range chain[1:] {
+			crosser.ChainCrossingSign(p)
+		}
+	}
+}
