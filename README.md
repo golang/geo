@@ -234,7 +234,7 @@ S2Projections                    | ❌
 S2Random                         | ❌
 S2RectBounder                    | ❌
 S2RegionSharder                  | ❌
-S2RegionTermIndexer              | ❌
+S2RegionTermIndexer              | ✅
 S2ShapeIndexBufferedRegion       | ❌
 S2ShapeIndexMeasures             | ❌
 S2ShapeIndexUtil\*               | 🟡
