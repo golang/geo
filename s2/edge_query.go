@@ -309,7 +309,7 @@ func (e *EdgeQuery) Reset() {
 // entries with edge_id == -1. This indicates that the target intersects
 // the indexed polygon with the given ShapeID.
 func (e *EdgeQuery) FindEdges(target distanceTarget) []EdgeQueryResult {
-	return e.findEdges(target, e.opts)
+	return e.findEdges(target, *e.opts)
 }
 
 // Distance reports the distance to the target. If the index or target is empty,
@@ -318,7 +318,7 @@ func (e *EdgeQuery) FindEdges(target distanceTarget) []EdgeQueryResult {
 // Use IsDistanceLess()/IsDistanceGreater() if you only want to compare the
 // distance against a threshold value, since it is often much faster.
 func (e *EdgeQuery) Distance(target distanceTarget) s1.ChordAngle {
-	return e.findEdge(target, e.opts).Distance()
+	return e.findEdge(target, *e.opts).Distance()
 }
 
 // IsDistanceLess reports if the distance to target is less than the given limit.
@@ -332,10 +332,8 @@ func (e *EdgeQuery) Distance(target distanceTarget) s1.ChordAngle {
 //	query.IsDistanceLess(target, limit.Successor())
 func (e *EdgeQuery) IsDistanceLess(target distanceTarget, limit s1.ChordAngle) bool {
 	opts := *e.opts
-	opts.MaxResults(1).
-		DistanceLimit(limit).
-		MaxError(s1.StraightChordAngle)
-	return !e.findEdge(target, &opts).IsEmpty()
+	opts.DistanceLimit(limit).MaxError(s1.StraightChordAngle)
+	return !e.findEdge(target, opts).IsEmpty()
 }
 
 // IsDistanceGreater reports if the distance to target is greater than limit.
@@ -376,7 +374,7 @@ func (e *EdgeQuery) IsConservativeDistanceGreaterOrEqual(target distanceTarget, 
 // Note that if opts.includeInteriors is true, the results may include some
 // entries with edgeID == -1. This indicates that the target intersects the
 // indexed polygon with the given shapeID.
-func (e *EdgeQuery) findEdges(target distanceTarget, opts *queryOptions) []EdgeQueryResult {
+func (e *EdgeQuery) findEdges(target distanceTarget, opts queryOptions) []EdgeQueryResult {
 	e.findEdgesInternal(target, opts)
 	// TODO(roberts): Revisit this if there is a heap or other sorted and
 	// uniquing datastructure we can use instead of just a slice.
@@ -408,10 +406,9 @@ func sortAndUniqueResults(results []EdgeQueryResult) []EdgeQueryResult {
 //
 // This is primarily to ease the usage of a number of the methods in the DistanceTargets
 // and in EdgeQuery.
-func (e *EdgeQuery) findEdge(target distanceTarget, opts *queryOptions) EdgeQueryResult {
-	o := *opts
-	o.MaxResults(1)
-	e.findEdges(target, &o)
+func (e *EdgeQuery) findEdge(target distanceTarget, opts queryOptions) EdgeQueryResult {
+	opts.MaxResults(1)
+	e.findEdges(target, opts)
 	if len(e.results) > 0 {
 		return e.results[0]
 	}
@@ -420,9 +417,9 @@ func (e *EdgeQuery) findEdge(target distanceTarget, opts *queryOptions) EdgeQuer
 }
 
 // findEdgesInternal does the actual work for find edges that match the given options.
-func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts *queryOptions) {
+func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts queryOptions) {
 	e.target = target
-	e.searchOpts = *opts
+	e.searchOpts = opts
 
 	e.testedEdges = make(map[ShapeEdgeID]uint32)
 	e.distanceLimit = target.distance().fromChordAngle(opts.distanceLimit)
@@ -436,7 +433,7 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts *queryOptions)
 		shapeIDs := map[int32]struct{}{}
 		e.target.visitContainingShapes(e.index, func(containingShape Shape, targetPoint Point) bool {
 			shapeIDs[e.index.idForShape(containingShape)] = struct{}{}
-			return len(shapeIDs) < e.searchOpts.maxResults
+			return len(shapeIDs) < opts.maxResults
 		})
 		for shapeID := range shapeIDs {
 			e.addResult(EdgeQueryResult{target.distance().zero(), shapeID, -1})
@@ -469,8 +466,7 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts *queryOptions)
 	//
 	// The target is told about maxError even if it is zero, because it keeps the
 	// value from the last search that it was used in.
-	targetUsesMaxError := e.target.setMaxError(opts.maxError) &&
-		opts.maxError != target.distance().zero().chordAngle()
+	targetUsesMaxError := e.target.setMaxError(opts.maxError) && opts.maxError != 0
 
 	// Note that we can't compare maxError and distanceLimit directly
 	// because one is a Delta and one is a Distance. Instead we subtract them.

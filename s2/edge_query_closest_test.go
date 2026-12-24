@@ -26,7 +26,7 @@ func TestClosestEdgeQueryNoEdges(t *testing.T) {
 	index := &ShapeIndex{}
 	query := NewClosestEdgeQuery(index, nil)
 	target := NewMinDistanceToPointTarget(PointFromCoords(1, 0, 0))
-	edge := query.findEdge(target, query.opts)
+	edge := query.findEdge(target, *query.opts)
 
 	if edge.shapeID != -1 {
 		t.Errorf("shapeID for empty index should be -1, got %v", edge.shapeID)
@@ -52,7 +52,7 @@ func TestClosestEdgeQueryBasicTest(t *testing.T) {
 
 	query := NewClosestEdgeQuery(index, opts)
 	target := NewMinDistanceToPointTarget(parsePoint("2:2"))
-	result := query.findEdge(target, query.opts)
+	result := query.findEdge(target, *query.opts)
 
 	if got, want := result.edgeID, int32(1); got != want {
 		t.Errorf("query.findEdge(%v).edgeID = %v, want %v", target, got, want)
