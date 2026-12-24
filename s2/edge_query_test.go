@@ -47,7 +47,7 @@ func TestEdgeQueryMaxDistance(t *testing.T) {
 	index := makeShapeIndex("0:0 | 1:0 | 2:0 | 3:0 # #")
 	query := NewFurthestEdgeQuery(index, nil)
 	target := NewMaxDistanceToPointTarget(parsePoint("4:0"))
-	results := query.findEdges(target, NewFurthestEdgeQueryOptions().MaxResults(1).common)
+	results := query.findEdges(target, *NewFurthestEdgeQueryOptions().MaxResults(1).common)
 
 	if len(results) != 1 {
 		t.Errorf("len(results) = %v, want 1: %+v", len(results), results)
@@ -275,6 +275,140 @@ func TestEdgeQueryMultiFace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEdgeQueryCallsAreIndependent(t *testing.T) {
+	degrees := func(d float64) s1.ChordAngle {
+		return s1.ChordAngleFromAngle(s1.Angle(d) * s1.Degree)
+	}
+
+	// The first edge that each query looks at isn't the one it should report, so
+	// that a query that stops too early gets the wrong distance.
+	const points = "0:0 | 0:1 | 0:2 # #"
+	bruteForceIndex := makeShapeIndex(points)
+
+	// The loop is never the closest or the furthest shape. It only adds enough
+	// edges for the optimized search to be used.
+	optimizedIndex := makeShapeIndex(points)
+	optimizedIndex.Add(RegularLoop(parsePoint("0:-5"), 2*s1.Degree, 40))
+
+	minIndexTarget := func() distanceTarget {
+		return NewMinDistanceToShapeIndexTarget(makeShapeIndex("0:10 | 0:9 # #"))
+	}
+	maxIndexTarget := func() distanceTarget {
+		return NewMaxDistanceToShapeIndexTarget(makeShapeIndex("0:-10 | 0:-11 # #"))
+	}
+
+	tests := []struct {
+		desc      string
+		newQuery  func(*ShapeIndex, *EdgeQueryOptions) *EdgeQuery
+		newOpts   func() *EdgeQueryOptions
+		newTarget func() distanceTarget
+		compare   func(*EdgeQuery, distanceTarget, s1.ChordAngle) bool
+		want      float64
+	}{
+		{
+			desc:      "closest to a point",
+			newQuery:  NewClosestEdgeQuery,
+			newOpts:   NewClosestEdgeQueryOptions,
+			newTarget: func() distanceTarget { return NewMinDistanceToPointTarget(parsePoint("0:10")) },
+			compare:   (*EdgeQuery).IsDistanceLess,
+			want:      8,
+		},
+		{
+			desc:      "closest to a shape index",
+			newQuery:  NewClosestEdgeQuery,
+			newOpts:   NewClosestEdgeQueryOptions,
+			newTarget: minIndexTarget,
+			compare:   (*EdgeQuery).IsDistanceLess,
+			want:      7,
+		},
+		{
+			// The error is smaller than the distance between any two points, so it
+			// doesn't change the result.
+			desc:     "closest to a shape index with MaxError",
+			newQuery: NewClosestEdgeQuery,
+			newOpts: func() *EdgeQueryOptions {
+				return NewClosestEdgeQueryOptions().MaxResults(1).MaxError(degrees(0.5))
+			},
+			newTarget: minIndexTarget,
+			compare:   (*EdgeQuery).IsDistanceLess,
+			want:      7,
+		},
+		{
+			desc:      "furthest from a point",
+			newQuery:  NewFurthestEdgeQuery,
+			newOpts:   NewFurthestEdgeQueryOptions,
+			newTarget: func() distanceTarget { return NewMaxDistanceToPointTarget(parsePoint("0:-10")) },
+			compare:   (*EdgeQuery).IsDistanceGreater,
+			want:      12,
+		},
+		{
+			desc:      "furthest from a shape index",
+			newQuery:  NewFurthestEdgeQuery,
+			newOpts:   NewFurthestEdgeQueryOptions,
+			newTarget: maxIndexTarget,
+			compare:   (*EdgeQuery).IsDistanceGreater,
+			want:      13,
+		},
+		{
+			desc:     "furthest from a shape index with MaxError",
+			newQuery: NewFurthestEdgeQuery,
+			newOpts: func() *EdgeQueryOptions {
+				return NewFurthestEdgeQueryOptions().MaxResults(1).MaxError(degrees(0.5))
+			},
+			newTarget: maxIndexTarget,
+			compare:   (*EdgeQuery).IsDistanceGreater,
+			want:      13,
+		},
+	}
+
+	for _, test := range tests {
+		wantOpts := *test.newOpts().common
+		firstCalls := []struct {
+			desc string
+			call func(query *EdgeQuery, target distanceTarget)
+		}{
+			{"FindEdges", func(query *EdgeQuery, target distanceTarget) { query.FindEdges(target) }},
+			{"Distance", func(query *EdgeQuery, target distanceTarget) { query.Distance(target) }},
+			{"compare with 5", func(query *EdgeQuery, target distanceTarget) { test.compare(query, target, degrees(5)) }},
+			{"compare with 20", func(query *EdgeQuery, target distanceTarget) { test.compare(query, target, degrees(20)) }},
+		}
+		for _, index := range []*ShapeIndex{bruteForceIndex, optimizedIndex} {
+			for _, first := range firstCalls {
+				// setUp makes the first call and returns the query and the target
+				// that it used.
+				setUp := func(t *testing.T) (*EdgeQuery, distanceTarget) {
+					t.Helper()
+					opts := test.newOpts()
+					query, target := test.newQuery(index, opts), test.newTarget()
+					first.call(query, target)
+					if got := *opts.common; got != wantOpts {
+						t.Errorf("options = %+v, want %+v", got, wantOpts)
+					}
+					return query, target
+				}
+
+				name := fmt.Sprintf("%s/%d edges/after %s", test.desc, index.NumEdges(), first.desc)
+				t.Run(name+"/Distance", func(t *testing.T) {
+					query, target := setUp(t)
+					if got := query.Distance(target).Angle().Degrees(); !float64Near(got, test.want, 1e-13) {
+						t.Errorf("Distance = %v, want %v", got, test.want)
+					}
+				})
+				t.Run(name+"/FindEdges", func(t *testing.T) {
+					query, target := setUp(t)
+					results := query.FindEdges(target)
+					if got, want := len(results), min(wantOpts.maxResults, index.NumEdges()); got != want {
+						t.Fatalf("FindEdges found %d edges, want %d", got, want)
+					}
+					if got := results[0].Distance().Angle().Degrees(); !float64Near(got, test.want, 1e-13) {
+						t.Errorf("distance of the first edge = %v, want %v", got, test.want)
+					}
+				})
+			}
+		}
 	}
 }
 
