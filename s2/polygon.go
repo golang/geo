@@ -408,19 +408,19 @@ func (p *Polygon) initLoopProperties() {
 func (p *Polygon) initEdgesAndIndex() {
 	p.numEdges = 0
 	p.cumulativeEdges = nil
-	if p.IsFull() {
-		return
-	}
-	const maxLinearSearchLoops = 12 // Based on benchmarks.
-	if len(p.loops) > maxLinearSearchLoops {
-		p.cumulativeEdges = make([]int, 0, len(p.loops))
-	}
-
-	for _, l := range p.loops {
-		if p.cumulativeEdges != nil {
-			p.cumulativeEdges = append(p.cumulativeEdges, p.numEdges)
+	// A full polygon has one vertex but no edges.
+	if !p.IsFull() {
+		const maxLinearSearchLoops = 12 // Based on benchmarks.
+		if len(p.loops) > maxLinearSearchLoops {
+			p.cumulativeEdges = make([]int, 0, len(p.loops))
 		}
-		p.numEdges += len(l.vertices)
+
+		for _, l := range p.loops {
+			if p.cumulativeEdges != nil {
+				p.cumulativeEdges = append(p.cumulativeEdges, p.numEdges)
+			}
+			p.numEdges += len(l.vertices)
+		}
 	}
 
 	p.index = NewShapeIndex()
@@ -1223,7 +1223,6 @@ func (p *Polygon) decodeCompressed(d *decoder) {
 		}
 		loops = append(loops, l)
 	}
-	// Reset *p so initEdgesAndIndex returning early for full polygons does not leave a stale index.
 	*p = Polygon{loops: loops}
 	p.initLoopProperties()
 }

@@ -218,6 +218,66 @@ func TestPolygonFull(t *testing.T) {
 	}
 }
 
+func TestPolygonFullRegion(t *testing.T) {
+	inverted := PolygonFromLoops(nil)
+	inverted.Invert()
+
+	full := FullPolygon()
+	var compressed, lossless bytes.Buffer
+	ec := &encoder{w: &compressed}
+	full.encodeCompressed(ec, MaxLevel, full.loops[0].xyzFaceSiTiVertices())
+	el := &encoder{w: &lossless}
+	full.encodeLossless(el)
+	if ec.err != nil || el.err != nil {
+		t.Fatalf("encoding the full polygon failed: compressed %v, lossless %v", ec.err, el.err)
+	}
+	var fromCompressed, fromLossless Polygon
+	if err := fromCompressed.Decode(&compressed); err != nil {
+		t.Fatalf("Polygon.Decode() of compressed full polygon = %v, want nil", err)
+	}
+	if err := fromLossless.Decode(&lossless); err != nil {
+		t.Fatalf("Polygon.Decode() of lossless full polygon = %v, want nil", err)
+	}
+
+	tests := []struct {
+		name string
+		p    *Polygon
+	}{
+		{"FullPolygon", full},
+		{"PolygonFromLoops", PolygonFromLoops([]*Loop{FullLoop()})},
+		{"Invert", inverted},
+		{"decoded compressed", &fromCompressed},
+		{"decoded lossless", &fromLossless},
+	}
+	var allFaces CellUnion
+	for face := range 6 {
+		allFaces = append(allFaces, CellIDFromFace(face))
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got, want := test.p.NumEdges(), 0; got != want {
+				t.Errorf("NumEdges() = %d, want %d", got, want)
+			}
+			for _, id := range allFaces {
+				for _, cell := range []Cell{CellFromCellID(id), CellFromCellID(id.ChildBeginAtLevel(MaxLevel))} {
+					if !test.p.ContainsPoint(cell.Center()) {
+						t.Errorf("ContainsPoint(center of %v) = false, want true", cell.ID())
+					}
+					if !test.p.ContainsCell(cell) {
+						t.Errorf("ContainsCell(%v) = false, want true", cell.ID())
+					}
+					if !test.p.IntersectsCell(cell) {
+						t.Errorf("IntersectsCell(%v) = false, want true", cell.ID())
+					}
+				}
+			}
+			if got := NewRegionCoverer().Covering(test.p); !reflect.DeepEqual(got, allFaces) {
+				t.Errorf("Covering() = %v, want %v", got, allFaces)
+			}
+		})
+	}
+}
+
 func TestPolygonInitLoopPropertiesGetsRightBounds(t *testing.T) {
 	// Before the change to initLoopProperties to start the bounds as an
 	// EmptyRect instead of it default to the zero rect, the bounds
@@ -1387,7 +1447,8 @@ func TestPolygonDecodeCompressedFullClearsIndex(t *testing.T) {
 	}
 
 	got := PolygonFromLoops([]*Loop{LoopFromPoints(parsePoints("20:20, 20:30, 30:20"))})
-	if got.index == nil {
+	oldIndex := got.index
+	if oldIndex == nil {
 		t.Fatalf("precondition: non-full polygon has nil index")
 	}
 	if err := got.Decode(&buf); err != nil {
@@ -1396,8 +1457,8 @@ func TestPolygonDecodeCompressedFullClearsIndex(t *testing.T) {
 	if !got.IsFull() {
 		t.Errorf("Polygon.Decode().IsFull() = false, want true")
 	}
-	if got.index != nil {
-		t.Errorf("Polygon.Decode() left stale index on full polygon")
+	if got.index == nil || got.index == oldIndex {
+		t.Errorf("Polygon.Decode() did not make a new index for full polygon")
 	}
 }
 
