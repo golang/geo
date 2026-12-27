@@ -97,37 +97,58 @@ func TestIntLatLngSnapperExponentToFromSnapRadius(t *testing.T) {
 	}
 }
 
-/*
-TODO(roberts): Uncomment when LatLng helpers are incorporated.
 func TestIntLatLngSnapperSnapPoint(t *testing.T) {
+	fromE := func(unit float64, lat, lng int32) Point {
+		return PointFromLatLng(LatLngFromDegrees(float64(lat)*unit, float64(lng)*unit))
+	}
+
+	// The example from the documentation of IntLatLngSnapper.
+	p := PointFromLatLng(LatLngFromDegrees(23.12345651, -45.65432149))
+	want := fromE(1e-6, 23123457, -45654321)
+	if got := NewIntLatLngSnapper(6).SnapPoint(p); !got.ApproxEqual(want) {
+		t.Errorf("NewIntLatLngSnapper(6).SnapPoint(%v) = %v, want %v", p, got, want)
+	}
+
 	for iter := 0; iter < 1000; iter++ {
-		// Test that IntLatLngSnapper does not modify points that were
-		// generated using the LatLngFrom{E5,E6,E7} methods. This ensures
-		// that both functions are using bitwise-compatible conversion methods.
+		// Test that IntLatLngSnapper does not modify points that are already
+		// at E5, E6, or E7 coordinates.
 		p := randomPoint()
 		ll := LatLngFromPoint(p)
 
-		p5 := LatLngFromE5(ll.Lat.E5(), ll.Lng.E5()).ToPoint()
+		p5 := fromE(1e-5, ll.Lat.E5(), ll.Lng.E5())
 		if got := NewIntLatLngSnapper(5).SnapPoint(p5); !p5.ApproxEqual(got) {
 			t.Errorf("NewIntLatLngSnapper(5).SnapPoint(%v) = %v, want %v", p5, got, p5)
 		}
-		p6 := LatLngFromE6(ll.Lat.E6(), ll.Lng.E6()).ToPoint()
+		p6 := fromE(1e-6, ll.Lat.E6(), ll.Lng.E6())
 		if got := NewIntLatLngSnapper(6).SnapPoint(p6); !p6.ApproxEqual(got) {
 			t.Errorf("NewIntLatLngSnapper(6).SnapPoint(%v) = %v, want %v", p6, got, p6)
 		}
-		p7 := LatLngFromE7(ll.Lat.E7(), ll.Lng.E7()).ToPoint()
+		p7 := fromE(1e-7, ll.Lat.E7(), ll.Lng.E7())
 		if got := NewIntLatLngSnapper(7).SnapPoint(p7); !p7.ApproxEqual(got) {
 			t.Errorf("NewIntLatLngSnapper(7).SnapPoint(%v) = %v, want %v", p7, got, p7)
 		}
 
 		// Make sure that we're not snapping using some lower exponent.
-		p7not6 := LatLngFromE7(10*ll.Lat.E6()+1, 10*ll.Lng.E6()+1).ToPoint()
+		p7not6 := fromE(1e-7, 10*ll.Lat.E6()+1, 10*ll.Lng.E6()+1)
 		if got := NewIntLatLngSnapper(6).SnapPoint(p7not6); p7not6 == got {
-			t.Errorf("NewIntLatLngSnapper(6).SnapPoint(%v) = %v, want %v", p7not6, got, p7not6)
+			t.Errorf("NewIntLatLngSnapper(6).SnapPoint(%v) = %v, want a different point", p7not6, got)
 		}
 	}
 }
-*/
+
+func TestIntLatLngSnapperSnapPointWithinSnapRadius(t *testing.T) {
+	for exp := minIntSnappingExponent; exp <= maxIntSnappingExponent; exp++ {
+		sf := NewIntLatLngSnapper(exp)
+		for range 1000 {
+			p := randomPoint()
+			got := sf.SnapPoint(p)
+			if dist := p.Distance(got); dist > sf.SnapRadius() {
+				t.Errorf("NewIntLatLngSnapper(%d).SnapPoint(%v) = %v, moved by %v, want at most %v",
+					exp, p, got, dist, sf.SnapRadius())
+			}
+		}
+	}
+}
 
 // TODO(roberts): Differences from C++:
 // bunch of helper methods for these tests:

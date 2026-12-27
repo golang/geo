@@ -499,7 +499,8 @@ func (sf IntLatLngSnapper) SnapPoint(point Point) Point {
 	// TODO(rsned): C++ DCHECK's on exponent being in valid range. What should we
 	// do when it's bad here.
 	input := LatLngFromPoint(point)
-	lat := s1.Angle(roundAngle(input.Lat * sf.from))
-	lng := s1.Angle(roundAngle(input.Lng * sf.from))
-	return PointFromLatLng(LatLng{lat * sf.to, lng * sf.to})
+	from, to := float64(sf.from), float64(sf.to)
+	lat := int64(math.Round(input.Lat.Degrees() * from))
+	lng := int64(math.Round(input.Lng.Degrees() * from))
+	return PointFromLatLng(LatLngFromDegrees(float64(lat)*to, float64(lng)*to))
 }
