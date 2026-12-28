@@ -194,7 +194,7 @@ func (p *Polygon) Invert() {
 
 	// The empty and full polygons are handled specially.
 	if p.IsEmpty() {
-		*p = *FullPolygon()
+		*p = Polygon{loops: []*Loop{FullLoop()}}
 		p.initLoopProperties()
 		return
 	}
