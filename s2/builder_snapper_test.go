@@ -98,40 +98,65 @@ func TestIntLatLngSnapperExponentToFromSnapRadius(t *testing.T) {
 }
 
 func TestIntLatLngSnapperSnapPoint(t *testing.T) {
-	fromE := func(unit float64, lat, lng int32) Point {
-		return PointFromLatLng(LatLngFromDegrees(float64(lat)*unit, float64(lng)*unit))
-	}
-
 	// The example from the documentation of IntLatLngSnapper.
 	p := PointFromLatLng(LatLngFromDegrees(23.12345651, -45.65432149))
-	want := fromE(1e-6, 23123457, -45654321)
-	if got := NewIntLatLngSnapper(6).SnapPoint(p); !got.ApproxEqual(want) {
+	want := PointFromLatLng(LatLng{s1.Angle(23123457) * s1.E6, s1.Angle(-45654321) * s1.E6})
+	if got := NewIntLatLngSnapper(6).SnapPoint(p); got != want {
 		t.Errorf("NewIntLatLngSnapper(6).SnapPoint(%v) = %v, want %v", p, got, want)
 	}
 
 	for iter := 0; iter < 1000; iter++ {
-		// Test that IntLatLngSnapper does not modify points that are already
-		// at E5, E6, or E7 coordinates.
+		// Test that IntLatLngSnapper does not modify points that were
+		// generated using s1.E5, s1.E6, or s1.E7. This ensures that both
+		// are using bitwise-compatible conversion methods.
 		p := randomPoint()
 		ll := LatLngFromPoint(p)
 
-		p5 := fromE(1e-5, ll.Lat.E5(), ll.Lng.E5())
-		if got := NewIntLatLngSnapper(5).SnapPoint(p5); !p5.ApproxEqual(got) {
+		p5 := PointFromLatLng(LatLng{s1.Angle(ll.Lat.E5()) * s1.E5, s1.Angle(ll.Lng.E5()) * s1.E5})
+		if got := NewIntLatLngSnapper(5).SnapPoint(p5); got != p5 {
 			t.Errorf("NewIntLatLngSnapper(5).SnapPoint(%v) = %v, want %v", p5, got, p5)
 		}
-		p6 := fromE(1e-6, ll.Lat.E6(), ll.Lng.E6())
-		if got := NewIntLatLngSnapper(6).SnapPoint(p6); !p6.ApproxEqual(got) {
+		p6 := PointFromLatLng(LatLng{s1.Angle(ll.Lat.E6()) * s1.E6, s1.Angle(ll.Lng.E6()) * s1.E6})
+		if got := NewIntLatLngSnapper(6).SnapPoint(p6); got != p6 {
 			t.Errorf("NewIntLatLngSnapper(6).SnapPoint(%v) = %v, want %v", p6, got, p6)
 		}
-		p7 := fromE(1e-7, ll.Lat.E7(), ll.Lng.E7())
-		if got := NewIntLatLngSnapper(7).SnapPoint(p7); !p7.ApproxEqual(got) {
+		p7 := PointFromLatLng(LatLng{s1.Angle(ll.Lat.E7()) * s1.E7, s1.Angle(ll.Lng.E7()) * s1.E7})
+		if got := NewIntLatLngSnapper(7).SnapPoint(p7); got != p7 {
 			t.Errorf("NewIntLatLngSnapper(7).SnapPoint(%v) = %v, want %v", p7, got, p7)
 		}
 
 		// Make sure that we're not snapping using some lower exponent.
-		p7not6 := fromE(1e-7, 10*ll.Lat.E6()+1, 10*ll.Lng.E6()+1)
+		p7not6 := PointFromLatLng(LatLng{s1.Angle(10*ll.Lat.E6()+1) * s1.E7, s1.Angle(10*ll.Lng.E6()+1) * s1.E7})
 		if got := NewIntLatLngSnapper(6).SnapPoint(p7not6); p7not6 == got {
 			t.Errorf("NewIntLatLngSnapper(6).SnapPoint(%v) = %v, want a different point", p7not6, got)
+		}
+	}
+}
+
+func TestIntLatLngSnapperSnapPointExact(t *testing.T) {
+	tests := []struct {
+		exponent         int
+		unit             s1.Angle
+		lat, lng         float64 // degrees
+		wantLat, wantLng int64   // multiples of unit
+	}{
+		// Positive coordinates round down, negative ones away from zero.
+		{5, s1.E5, 23.123454, -45.654326, 2312345, -4565433},
+		{6, s1.E6, 23.1234564, -45.6543216, 23123456, -45654322},
+		{7, s1.E7, 23.12345674, -45.65432176, 231234567, -456543218},
+		// Positive coordinates round up, negative ones toward zero.
+		{6, s1.E6, 23.1234566, -45.6543214, 23123457, -45654321},
+		// From exponent 8 on, the multiples do not fit in an int32.
+		{8, s1.Degree / 1e8, 23.123456784, -45.654321786, 2312345678, -4565432179},
+		{8, s1.Degree / 1e8, -89.123456784, 179.123456786, -8912345678, 17912345679},
+		{9, s1.Degree / 1e9, 23.1234567894, -45.6543217896, 23123456789, -45654321790},
+		{10, s1.Degree / 1e10, 23.12345678914, -45.65432178916, 231234567891, -456543217892},
+	}
+	for _, test := range tests {
+		p := PointFromLatLng(LatLngFromDegrees(test.lat, test.lng))
+		want := PointFromLatLng(LatLng{s1.Angle(test.wantLat) * test.unit, s1.Angle(test.wantLng) * test.unit})
+		if got := NewIntLatLngSnapper(test.exponent).SnapPoint(p); got != want {
+			t.Errorf("NewIntLatLngSnapper(%d).SnapPoint(%v) = %v, want %v", test.exponent, p, got, want)
 		}
 	}
 }
