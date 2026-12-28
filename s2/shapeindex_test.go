@@ -748,3 +748,79 @@ func TestShapeIndexRandomUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackerLowerBound(t *testing.T) {
+	if got := newTracker().lowerBound(0); got != 0 {
+		t.Errorf("empty tracker.lowerBound(0) = %d, want 0", got)
+	}
+
+	tr := newTracker()
+	for _, id := range []int32{1, 3, 5, 7} {
+		tr.toggleShape(id)
+	}
+	tests := []struct {
+		shapeID int32
+		want    int
+	}{
+		{shapeID: 0, want: 0},
+		{shapeID: 1, want: 0},
+		{shapeID: 2, want: 1},
+		{shapeID: 3, want: 1},
+		{shapeID: 7, want: 3},
+		{shapeID: 8, want: 4},
+	}
+	for _, test := range tests {
+		if got := tr.lowerBound(test.shapeID); got != test.want {
+			t.Errorf("lowerBound(%d) = %d, want %d", test.shapeID, got, test.want)
+		}
+	}
+}
+
+func TestTrackerSaveAndRestoreStateBefore(t *testing.T) {
+	t.Run("active_to_inactive_to_active", func(t *testing.T) {
+		tr := newTracker()
+		for _, id := range []int32{1, 3, 5, 7} {
+			tr.toggleShape(id)
+		}
+		tr.isActive = true
+
+		tr.saveAndClearStateBefore(5)
+		if want := []int32{5, 7}; !slices.Equal(tr.shapeIDs, want) {
+			t.Errorf("after saveAndClearStateBefore(5), shapeIDs = %v, want %v", tr.shapeIDs, want)
+		}
+
+		// Change the state on both sides of the limit.
+		// restoreStateBefore should restore the saved state below the limit and keep the changes above it.
+		tr.toggleShape(2)
+		tr.toggleShape(7)
+		tr.isActive = false
+		tr.restoreStateBefore(5)
+		if want := []int32{1, 3, 5}; !slices.Equal(tr.shapeIDs, want) {
+			t.Errorf("after restoreStateBefore(5), shapeIDs = %v, want %v", tr.shapeIDs, want)
+		}
+		if !tr.isActive {
+			t.Errorf("after restoreStateBefore(5), isActive = false, want true")
+		}
+	})
+
+	t.Run("inactive_to_active_to_inactive", func(t *testing.T) {
+		// Motivating case in absorbIndexCell: tracker starts inactive and empty,
+		// addShape activates it for an existing 2D shape below the limit, and
+		// restoreStateBefore deactivates it again.
+		tr := newTracker()
+		tr.saveAndClearStateBefore(5)
+		if len(tr.shapeIDs) != 0 {
+			t.Errorf("after saveAndClearStateBefore(5), shapeIDs = %v, want empty", tr.shapeIDs)
+		}
+
+		tr.addShape(2, true)
+		tr.addShape(6, true)
+		tr.restoreStateBefore(5)
+		if want := []int32{6}; !slices.Equal(tr.shapeIDs, want) {
+			t.Errorf("after restoreStateBefore(5), shapeIDs = %v, want %v", tr.shapeIDs, want)
+		}
+		if tr.isActive {
+			t.Errorf("after restoreStateBefore(5), isActive = true, want false")
+		}
+	})
+}
