@@ -114,18 +114,21 @@ func CellUnionFromIntersection(x, y CellUnion) CellUnion {
 // of a CellUnion with the given CellID. This can be useful for splitting a
 // CellUnion into chunks.
 func CellUnionFromIntersectionWithCellID(x CellUnion, id CellID) CellUnion {
-	var cu CellUnion
-	// If x contains id, the intersection is just id.
-	if x.ContainsCellID(id) {
-		cu = append(cu, id)
-		cu.Normalize()
-		return cu
+	// Skip cells whose ranges end before id's range begins.
+	idMin := id.RangeMin()
+	i := sort.Search(len(x), func(i int) bool {
+		return x[i].RangeMax() >= idMin
+	})
+
+	// Only this cell can contain id.
+	if i < len(x) && x[i].Contains(id) {
+		return CellUnion{id}
 	}
 
-	// Otherwise, id may contain multiple cells of x.
-	// We skip to the first overlapping cell and collect all cells within id's range.
-	idmax := id.RangeMax()
-	for i := x.lowerBound(0, len(x), id.RangeMin()); i < len(x) && x[i] <= idmax; i++ {
+	// Otherwise, collect the cells contained by id.
+	var cu CellUnion
+	idMax := id.RangeMax()
+	for ; i < len(x) && x[i] <= idMax; i++ {
 		cu = append(cu, x[i])
 	}
 

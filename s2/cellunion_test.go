@@ -1257,6 +1257,27 @@ func TestCellUnionFromDifference(t *testing.T) {
 	}
 }
 
+func BenchmarkCellUnionFromIntersectionWithCellID(b *testing.B) {
+	for _, size := range []int{8, 1024, 65536} {
+		b.Run(fmt.Sprintf("size%d", size), func(b *testing.B) {
+			// Take alternate cells so the union is normalized.
+			x := make(CellUnion, size)
+			id := CellIDFromFace(0).ChildBeginAtLevel(10)
+			for i := range x {
+				x[i] = id
+				id = id.Next().Next()
+			}
+
+			// Intersect the last pair, keeping the result size fixed.
+			tile := x[size-1].Parent(9)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				CellUnionFromIntersectionWithCellID(x, tile)
+			}
+		})
+	}
+}
+
 func BenchmarkCellUnionFromDifference(b *testing.B) {
 	for _, size := range []int{2, 10, 100, 1000} {
 		b.Run(fmt.Sprintf("ySize%d", size), func(b *testing.B) {
