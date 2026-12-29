@@ -1259,7 +1259,7 @@ func TestCellUnionFromDifference(t *testing.T) {
 
 func BenchmarkCellUnionFromDifference(b *testing.B) {
 	for _, size := range []int{2, 10, 100, 1000} {
-		b.Run(fmt.Sprintf("ySize%d", size), func(b *testing.B) {
+		b.Run(fmt.Sprintf("ySize=%d", size), func(b *testing.B) {
 			faceCell := CellIDFromFace(0)
 			x := CellUnion{faceCell}
 			x.Normalize()
@@ -1275,8 +1275,8 @@ func BenchmarkCellUnionFromDifference(b *testing.B) {
 			}
 			y.Normalize()
 
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			b.ReportAllocs()
+			for b.Loop() {
 				CellUnionFromDifference(x, y)
 			}
 		})
@@ -1286,7 +1286,8 @@ func BenchmarkCellUnionFromDifference(b *testing.B) {
 func BenchmarkCellUnionFromRange(b *testing.B) {
 	x := CellIDFromFace(0).ChildBeginAtLevel(MaxLevel)
 	y := CellIDFromFace(5).ChildEndAtLevel(MaxLevel)
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		CellUnionFromRange(x, y)
 	}
 }

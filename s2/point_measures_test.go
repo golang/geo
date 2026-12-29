@@ -32,10 +32,10 @@ var (
 	pr = Point{r3.Vector{X: 0.257, Y: -0.5723, Z: 0.112}}
 	pq = Point{r3.Vector{X: -0.747, Y: 0.401, Z: 0.2235}}
 
-	// For testing the Girard area fall through case.
-	g1 = Point{r3.Vector{X: 1, Y: 1, Z: 1}}
-	g2 = Point{g1.Add(pr.Mul(1e-15)).Normalize()}
-	g3 = Point{g1.Add(pq.Mul(1e-15)).Normalize()}
+	// Long, skinny unit-length triangle that triggers the Girard area fallback in PointArea.
+	g1 = p000
+	g2 = Point{r3.Vector{X: 1, Y: 1, Z: 1e-10}.Normalize()}
+	g3 = p090
 )
 
 func TestPointMeasuresPointArea(t *testing.T) {
@@ -176,13 +176,15 @@ func TestPointMeasuresPointAreaRegression(t *testing.T) {
 }
 
 func BenchmarkPointArea(b *testing.B) {
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		PointArea(p000, p090, pz)
 	}
 }
 
 func BenchmarkPointAreaGirardCase(b *testing.B) {
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		PointArea(g1, g2, g3)
 	}
 }

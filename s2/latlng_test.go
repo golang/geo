@@ -170,17 +170,34 @@ func TestLatLngApproxEqual(t *testing.T) {
 }
 
 func BenchmarkPointFromLatLng(b *testing.B) {
-	ll := LatLng{s1.E7 * 0x150bc888, s1.E7 * 0x5099d63f}
-	for i := 0; i < b.N; i++ {
-		PointFromLatLng(ll)
+	const batchSize = 1024
+	lls := make([]LatLng, batchSize)
+	for i := range lls {
+		lat := -89.0 + 178.0*float64(i)/float64(batchSize-1)
+		lng := -180.0 + 360.0*float64((i*73)%batchSize)/float64(batchSize)
+		lls[i] = LatLngFromDegrees(lat, lng)
+	}
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		PointFromLatLng(lls[i&(batchSize-1)])
+		i++
 	}
 }
 
 func BenchmarkLatLngGetDistance(b *testing.B) {
-	var sum s1.Angle
+	const batchSize = 1024
 	x := LatLngFromDegrees(25.0, -78.0)
-	for i := 0; i < b.N; i++ {
-		y := LatLng{s1.E7 * s1.Angle(i), 56.0 * s1.Degree}
-		sum += x.Distance(y)
+	ys := make([]LatLng, batchSize)
+	for i := range ys {
+		lat := -89.0 + 178.0*float64(i)/float64(batchSize-1)
+		lng := -180.0 + 360.0*float64((i*73)%batchSize)/float64(batchSize)
+		ys[i] = LatLngFromDegrees(lat, lng)
+	}
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		x.Distance(ys[i&(batchSize-1)])
+		i++
 	}
 }

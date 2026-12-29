@@ -604,11 +604,20 @@ func BenchmarkShapeIndexIteratorLocatePoint(b *testing.B) {
 		polyline := Polyline(points)
 		index.Add(&polyline)
 	}
+	index.Build()
+
+	const numQueryPoints = 1024
+	pts := make([]Point, numQueryPoints)
+	for i := range pts {
+		pts[i] = randomPoint()
+	}
 
 	it := index.Iterator()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		it.LocatePoint(randomPoint())
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		it.LocatePoint(pts[i&(numQueryPoints-1)])
+		i++
 	}
 }
 

@@ -359,12 +359,13 @@ func BenchmarkRectDecode(b *testing.B) {
 		b.Fatal(err)
 	}
 	encoded := buf.Bytes()
+	r := bytes.NewReader(encoded)
 	b.ReportAllocs()
 	b.SetBytes(int64(len(encoded)))
-	b.ResetTimer()
 	var out Rect
-	for i := 0; i < b.N; i++ {
-		if err := out.Decode(bytes.NewReader(encoded)); err != nil {
+	for b.Loop() {
+		r.Reset(encoded)
+		if err := out.Decode(r); err != nil {
 			b.Fatal(err)
 		}
 	}

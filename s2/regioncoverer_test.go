@@ -303,14 +303,19 @@ func TestRegionCovererIsCanonical(t *testing.T) {
 
 const numCoveringBMRegions = 1000
 
+func coveringBMSampleCount(size int) int {
+	return min(numCoveringBMRegions, max(8, 65536/size))
+}
+
 func BenchmarkRegionCovererCoveringCap(b *testing.B) {
 	benchmarkRegionCovererCovering(b, func(n int) string {
-		return fmt.Sprintf("Cap%d", n)
+		return fmt.Sprintf("level=%d", MaxLevel-n)
 	},
 		func(n int) []Region {
+			area := AvgAreaMetric.Value(MaxLevel - n)
 			regions := make([]Region, numCoveringBMRegions)
-			for i := range numCoveringBMRegions {
-				regions[i] = randomCap(0.1*AvgAreaMetric.Value(MaxLevel), 4*math.Pi)
+			for i := range regions {
+				regions[i] = CapFromCenterArea(randomPoint(), area)
 			}
 			return regions
 		})
@@ -318,12 +323,13 @@ func BenchmarkRegionCovererCoveringCap(b *testing.B) {
 
 func BenchmarkRegionCovererCoveringCell(b *testing.B) {
 	benchmarkRegionCovererCovering(b, func(n int) string {
-		return fmt.Sprintf("Cell%d", n)
+		return fmt.Sprintf("level=%d", MaxLevel-n)
 	},
 		func(n int) []Region {
+			level := MaxLevel - n
 			regions := make([]Region, numCoveringBMRegions)
-			for i := range numCoveringBMRegions {
-				regions[i] = CellFromCellID(randomCellIDForLevel(MaxLevel - randomUniformInt(n)))
+			for i := range regions {
+				regions[i] = CellFromCellID(randomCellIDForLevel(level))
 			}
 			return regions
 		})
@@ -331,13 +337,15 @@ func BenchmarkRegionCovererCoveringCell(b *testing.B) {
 
 func BenchmarkRegionCovererCoveringLoop(b *testing.B) {
 	benchmarkRegionCovererCovering(b, func(n int) string {
-		return fmt.Sprintf("Loop-%d-edges", int(math.Pow(2.0, float64(n))))
+		return fmt.Sprintf("edges=%d", 1<<n)
 	},
 		func(n int) []Region {
-			size := int(math.Pow(2.0, float64(n)))
-			regions := make([]Region, numCoveringBMRegions)
-			for i := range numCoveringBMRegions {
-				regions[i] = RegularLoop(randomPoint(), kmToAngle(10.0), size)
+			size := 1 << n
+			regions := make([]Region, coveringBMSampleCount(size))
+			for i := range regions {
+				loop := RegularLoop(randomPoint(), kmToAngle(10.0), size)
+				loop.index.Build()
+				regions[i] = loop
 			}
 			return regions
 		})
@@ -345,13 +353,17 @@ func BenchmarkRegionCovererCoveringLoop(b *testing.B) {
 
 func BenchmarkRegionCovererCoveringCellUnion(b *testing.B) {
 	benchmarkRegionCovererCovering(b, func(n int) string {
-		return fmt.Sprintf("CellUnion-%d-cells", int(math.Pow(2.0, float64(n))))
+		return fmt.Sprintf("cells=%d", 1<<n)
 	},
 		func(n int) []Region {
-			size := int(math.Pow(2.0, float64(n)))
-			regions := make([]Region, numCoveringBMRegions)
-			for i := range numCoveringBMRegions {
-				cu := randomCellUnion(size)
+			size := 1 << n
+			regions := make([]Region, coveringBMSampleCount(size))
+			for i := range regions {
+				cu := make(CellUnion, size)
+				for j := range cu {
+					cu[j] = randomCellIDForLevel(MaxLevel)
+				}
+				cu.Normalize()
 				regions[i] = &cu
 			}
 			return regions
@@ -363,7 +375,7 @@ func BenchmarkRegionCovererCoveringCellUnion(b *testing.B) {
 // benchmark Covering using the supplied func to generate a slice of random Regions of
 // the given type to choose from for the benchmark.
 //
-// e.g. Loops with [4..~2^n] edges, CellUnions of 2^n random Cells, random Cells and Caps
+// e.g. Loops with [4..2^n] edges, CellUnions of 2^n random Cells, random Cells and Caps.
 func benchmarkRegionCovererCovering(b *testing.B, genLabel func(n int) string, genRegions func(n int) []Region) {
 	rc := &RegionCoverer{MinLevel: 0, MaxLevel: 30, LevelMod: 1, MaxCells: 8}
 
@@ -371,12 +383,13 @@ func benchmarkRegionCovererCovering(b *testing.B, genLabel func(n int) string, g
 	for n := 2; n <= 16; n++ {
 		b.Run(genLabel(n),
 			func(b *testing.B) {
-				b.StopTimer()
 				regions := genRegions(n)
 				l := len(regions)
-				b.StartTimer()
-				for i := 0; i < b.N; i++ {
+				b.ReportAllocs()
+				i := 0
+				for b.Loop() {
 					rc.Covering(regions[i%l])
+					i++
 				}
 			})
 	}
