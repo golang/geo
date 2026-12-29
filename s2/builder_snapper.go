@@ -402,9 +402,13 @@ func (sf IntLatLngSnapper) minSnapRadiusForExponent(exponent int) s1.Angle {
 	// Convert to degrees:                     1.032          2.063
 	// Scale by 10**exp:                       0.786          1.571
 	// Round to integer: 0.5 * sf.to
-	// Scale to radians by sf.to:              2.627          4.252
+	// Scale by 10**(-exp):                    1.375          2.749
+	// Convert to radians:                     1.252          1.503
 	// ------------------------------------------------------------
 	// Total (except for rounding)             5.445          8.886
+	//
+	// These are the bounds from C++. Go does the last two steps with a single
+	// multiplication by sf.to, whose error is strictly smaller than their sum.
 	//
 	// The maximum error when converting the LatLng back to a Point is
 	//
@@ -458,7 +462,7 @@ func (sf IntLatLngSnapper) MinVertexSeparation() s1.Angle {
 	//    existing sites, and snapping a vertex can move it by up to
 	//    ((1 / sqrt(2)) * sf.to) radians.
 	return max(0.471*sf.snapRadius, // sqrt(2)/3 in the plane
-		sf.snapRadius-s1.Angle(1/math.Sqrt2)*sf.to)
+		sf.snapRadius-(1/math.Sqrt2)*sf.to)
 }
 
 // MinEdgeVertexSeparation reports the minimum separation between edges
@@ -502,5 +506,10 @@ func (sf IntLatLngSnapper) SnapPoint(point Point) Point {
 	// Convert through int64 to canonicalize -0.0 to +0.0.
 	lat := int64(math.RoundToEven(input.Lat.Degrees() * sf.from))
 	lng := int64(math.RoundToEven(input.Lng.Degrees() * sf.from))
-	return PointFromLatLng(LatLng{s1.Angle(lat) * sf.to, s1.Angle(lng) * sf.to})
+	// Clamp to the valid range: for exponents 2, 3, and 5, multiplying
+	// ±90*10^exp or ±180*10^exp by sf.to rounds 1 ULP past the bound, flipping
+	// the sign of cos(lat) or sin(lng) and breaking idempotency.
+	latRad := clamp(s1.Angle(lat)*sf.to, -math.Pi/2, math.Pi/2)
+	lngRad := clamp(s1.Angle(lng)*sf.to, -math.Pi, math.Pi)
+	return PointFromLatLng(LatLng{latRad, lngRad})
 }

@@ -14,9 +14,7 @@
 
 package s2
 
-import (
-	"cmp"
-)
+import "cmp"
 
 // clamp restricts a value to be within the range [lo, hi].
 func clamp[T cmp.Ordered](x, lo, hi T) T {
