@@ -423,7 +423,7 @@ func newTracker() *tracker {
 // trackerOrigin returns the initial focus point when the tracker is created
 // (corresponding to the start of the CellID space-filling curve).
 func trackerOrigin() Point {
-	// The start of the S2CellId space-filling curve.
+	// The start of the CellID space-filling curve.
 	return Point{faceUVToXYZ(0, -1, -1).Normalize()}
 }
 

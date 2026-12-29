@@ -152,7 +152,7 @@ func (r *RectBounder) AddPoint(b Point) {
 		// near the poles.
 		//
 		// Our goal is compute a bound that contains the computed latitudes of
-		// all S2Points P that pass the point-in-polygon containment test.
+		// all Points P that pass the point-in-polygon containment test.
 		// There are three sources of error we need to consider:
 		// - the directional error in N (at most 3.84 * machineEpsilon64)
 		// - converting N to a maximum latitude

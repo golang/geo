@@ -57,7 +57,7 @@ import (
 // points (i.e., along the equator in the case of the Mercator and Plate Carree
 // projections). However for general projections these inflection points can
 // occur anywhere on the sphere (e.g., consider the Transverse Mercator
-// projection). This could be addressed by adding methods to the S2Projection
+// projection). This could be addressed by adding methods to the Projection
 // interface to split edges at inflection points but this would make it harder
 // and more error-prone to implement new projections.
 //
@@ -257,7 +257,7 @@ func (e *EdgeTessellator) AppendUnprojected(pa, pb r2.Point, vertices []Point) [
 	// example in the edge chain "0:-175, 0:179, 0:-177", the first edge is
 	// transformed into "0:-175, 0:-181" while the second is transformed into
 	// "0:179, 0:183". The two coordinate pairs for the middle vertex
-	// ("0:-181" and "0:179") may not yield exactly the same S2Point.
+	// ("0:-181" and "0:179") may not yield exactly the same Point.
 	return e.appendUnprojected(pa, a, pb, b, vertices)
 }
 

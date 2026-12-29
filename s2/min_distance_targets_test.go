@@ -303,7 +303,7 @@ func TestDistanceTargetMinShapeIndexTargetVisitContainingShapes(t *testing.T) {
 	target := NewMinDistanceToShapeIndexTarget(targetIndex)
 
 	// These are the shape_ids of the 1st, 2nd, and 4th polygons of "index"
-	// (noting that the 4 points are represented by one PointVectorShape).
+	// (noting that the 4 points are represented by one PointVector).
 	if got, want := containingShapesForTarget(target, index, 5), []int{5, 6, 8}; !reflect.DeepEqual(got, want) {
 		t.Errorf("containingShapesForTarget(%v, %q, 5) = %+v, want %+v", target, shapeIndexDebugString(index, false), got, want)
 	}

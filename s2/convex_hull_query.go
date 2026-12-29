@@ -35,7 +35,7 @@ import (
 //     (i.e., according to Polygon's Contains(Polygon)).
 //
 //   - Each input point is either contained by the convex hull or is a vertex
-//     of the convex hull. (Recall that S2Loops do not necessarily contain their
+//     of the convex hull. (Recall that Loops do not necessarily contain their
 //     vertices.)
 //
 //   - For each input polyline, the convex hull contains all of its vertices

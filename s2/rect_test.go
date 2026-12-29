@@ -96,7 +96,7 @@ func TestRectFromLatLng(t *testing.T) {
 
 func rectFromDegrees(latLo, lngLo, latHi, lngHi float64) Rect {
 	// Convenience method to construct a rectangle. This method is
-	// intentionally *not* in the S2LatLngRect interface because the
+	// intentionally *not* in the Rect interface because the
 	// argument order is ambiguous, but is fine for the test.
 	return RectFromEndpoints(
 		LatLngFromDegrees(latLo, lngLo),
