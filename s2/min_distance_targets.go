@@ -274,7 +274,7 @@ func (m *MinDistanceToShapeIndexTarget) capBound() Cap {
 func (m *MinDistanceToShapeIndexTarget) updateDistanceToPoint(p Point, dist distance) (distance, bool) {
 	m.query.opts.distanceLimit = dist.chordAngle()
 	target := NewMinDistanceToPointTarget(p)
-	r := m.query.findEdge(target, m.query.opts)
+	r := m.query.findEdge(target, *m.query.opts)
 	if r.shapeID < 0 {
 		return dist, false
 	}
@@ -284,7 +284,7 @@ func (m *MinDistanceToShapeIndexTarget) updateDistanceToPoint(p Point, dist dist
 func (m *MinDistanceToShapeIndexTarget) updateDistanceToEdge(edge Edge, dist distance) (distance, bool) {
 	m.query.opts.distanceLimit = dist.chordAngle()
 	target := NewMinDistanceToEdgeTarget(edge)
-	r := m.query.findEdge(target, m.query.opts)
+	r := m.query.findEdge(target, *m.query.opts)
 	if r.shapeID < 0 {
 		return dist, false
 	}
@@ -294,7 +294,7 @@ func (m *MinDistanceToShapeIndexTarget) updateDistanceToEdge(edge Edge, dist dis
 func (m *MinDistanceToShapeIndexTarget) updateDistanceToCell(cell Cell, dist distance) (distance, bool) {
 	m.query.opts.distanceLimit = dist.chordAngle()
 	target := NewMinDistanceToCellTarget(cell)
-	r := m.query.findEdge(target, m.query.opts)
+	r := m.query.findEdge(target, *m.query.opts)
 	if r.shapeID < 0 {
 		return dist, false
 	}

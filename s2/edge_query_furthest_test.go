@@ -24,7 +24,7 @@ func TestFurthestEdgeQueryNoEdges(t *testing.T) {
 	index := &ShapeIndex{}
 	query := NewFurthestEdgeQuery(index, nil)
 	target := NewMaxDistanceToPointTarget(PointFromCoords(1, 0, 0))
-	edge := query.findEdge(target, query.opts)
+	edge := query.findEdge(target, *query.opts)
 
 	if edge.shapeID != -1 {
 		t.Errorf("shapeID for empty index should be -1, got %v", edge.shapeID)
@@ -48,7 +48,7 @@ func TestFurthestEdgeQueryBasicTest(t *testing.T) {
 		MaxError(s1.ChordAngleFromAngle(s1.Angle(0.001)*s1.Degree)))
 	target := NewMaxDistanceToPointTarget(parsePoint("0:4"))
 
-	result := query.findEdge(target, query.opts)
+	result := query.findEdge(target, *query.opts)
 
 	if result.edgeID != 0 {
 		t.Errorf("query.findEdge(%v).edgeID = %v, want %v", target, result.edgeID, 0)

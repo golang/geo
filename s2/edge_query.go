@@ -175,11 +175,19 @@ func (e EdgeQueryResult) Less(other EdgeQueryResult) bool {
 // disjoint; they may overlap or intersect arbitrarily. The implementation is
 // designed to be fast for both simple and complex geometries.
 type EdgeQuery struct {
-	index  *ShapeIndex
-	opts   *queryOptions
+	index *ShapeIndex
+
+	// opts are the options the query was created with. They can be shared with
+	// the caller and with other queries, so the query must not modify them.
+	opts *queryOptions
+
+	// searchOpts are the options for the current search. They are a copy of opts
+	// in which methods such as Distance and IsDistanceLess change some values.
+	searchOpts queryOptions
+
 	target distanceTarget
 
-	// True if opts.maxError must be subtracted from ShapeIndex cell distances
+	// True if searchOpts.maxError must be subtracted from ShapeIndex cell distances
 	// in order to ensure that such distances are measured conservatively. This
 	// is true only if the target takes advantage of maxError in order to
 	// return faster results, and 0 < maxError < distanceLimit.
@@ -301,7 +309,7 @@ func (e *EdgeQuery) Reset() {
 // entries with edge_id == -1. This indicates that the target intersects
 // the indexed polygon with the given ShapeID.
 func (e *EdgeQuery) FindEdges(target distanceTarget) []EdgeQueryResult {
-	return e.findEdges(target, e.opts)
+	return e.findEdges(target, *e.opts)
 }
 
 // Distance reports the distance to the target. If the index or target is empty,
@@ -310,7 +318,7 @@ func (e *EdgeQuery) FindEdges(target distanceTarget) []EdgeQueryResult {
 // Use IsDistanceLess()/IsDistanceGreater() if you only want to compare the
 // distance against a threshold value, since it is often much faster.
 func (e *EdgeQuery) Distance(target distanceTarget) s1.ChordAngle {
-	return e.findEdge(target, e.opts).Distance()
+	return e.findEdge(target, *e.opts).Distance()
 }
 
 // IsDistanceLess reports if the distance to target is less than the given limit.
@@ -323,10 +331,8 @@ func (e *EdgeQuery) Distance(target distanceTarget) s1.ChordAngle {
 //
 //	query.IsDistanceLess(target, limit.Successor())
 func (e *EdgeQuery) IsDistanceLess(target distanceTarget, limit s1.ChordAngle) bool {
-	opts := e.opts
-	opts = opts.MaxResults(1).
-		DistanceLimit(limit).
-		MaxError(s1.StraightChordAngle)
+	opts := *e.opts
+	opts.DistanceLimit(limit).MaxError(s1.StraightChordAngle)
 	return !e.findEdge(target, opts).IsEmpty()
 }
 
@@ -368,13 +374,13 @@ func (e *EdgeQuery) IsConservativeDistanceGreaterOrEqual(target distanceTarget, 
 // Note that if opts.includeInteriors is true, the results may include some
 // entries with edgeID == -1. This indicates that the target intersects the
 // indexed polygon with the given shapeID.
-func (e *EdgeQuery) findEdges(target distanceTarget, opts *queryOptions) []EdgeQueryResult {
+func (e *EdgeQuery) findEdges(target distanceTarget, opts queryOptions) []EdgeQueryResult {
 	e.findEdgesInternal(target, opts)
 	// TODO(roberts): Revisit this if there is a heap or other sorted and
 	// uniquing datastructure we can use instead of just a slice.
 	e.results = sortAndUniqueResults(e.results)
-	if len(e.results) > e.opts.maxResults {
-		e.results = e.results[:e.opts.maxResults]
+	if len(e.results) > opts.maxResults {
+		e.results = e.results[:opts.maxResults]
 	}
 	return e.results
 }
@@ -400,7 +406,7 @@ func sortAndUniqueResults(results []EdgeQueryResult) []EdgeQueryResult {
 //
 // This is primarily to ease the usage of a number of the methods in the DistanceTargets
 // and in EdgeQuery.
-func (e *EdgeQuery) findEdge(target distanceTarget, opts *queryOptions) EdgeQueryResult {
+func (e *EdgeQuery) findEdge(target distanceTarget, opts queryOptions) EdgeQueryResult {
 	opts.MaxResults(1)
 	e.findEdges(target, opts)
 	if len(e.results) > 0 {
@@ -411,9 +417,9 @@ func (e *EdgeQuery) findEdge(target distanceTarget, opts *queryOptions) EdgeQuer
 }
 
 // findEdgesInternal does the actual work for find edges that match the given options.
-func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts *queryOptions) {
+func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts queryOptions) {
 	e.target = target
-	e.opts = opts
+	e.searchOpts = opts
 
 	e.testedEdges = make(map[ShapeEdgeID]uint32)
 	e.distanceLimit = target.distance().fromChordAngle(opts.distanceLimit)
@@ -457,8 +463,10 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts *queryOptions)
 	// distanceLimit < maxError, this reduces the distance limit to 0,
 	// i.e. all remaining candidate cells and edges can safely be discarded.
 	// (This is how IsDistanceLess() and friends are implemented.)
-	targetUsesMaxError := opts.maxError != target.distance().zero().chordAngle() &&
-		e.target.setMaxError(opts.maxError)
+	//
+	// The target is told about maxError even if it is zero, because it keeps the
+	// value from the last search that it was used in.
+	targetUsesMaxError := e.target.setMaxError(opts.maxError) && opts.maxError != 0
 
 	// Note that we can't compare maxError and distanceLimit directly
 	// because one is a Delta and one is a Distance. Instead we subtract them.
@@ -490,9 +498,9 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts *queryOptions)
 
 func (e *EdgeQuery) addResult(r EdgeQueryResult) {
 	e.results = append(e.results, r)
-	if e.opts.maxResults == 1 {
+	if e.searchOpts.maxResults == 1 {
 		// Optimization for the common case where only the closest edge is wanted.
-		e.distanceLimit = r.distance.sub(e.target.distance().fromChordAngle(e.opts.maxError))
+		e.distanceLimit = r.distance.sub(e.target.distance().fromChordAngle(e.searchOpts.maxError))
 	}
 	// TODO(roberts): Add the other if/else cases when a different data structure
 	// is used for the results.
@@ -598,7 +606,7 @@ func (e *EdgeQuery) initQueue() {
 		return // Empty target.
 	}
 
-	if e.opts.maxResults == 1 && e.iter.LocatePoint(cb.Center()) {
+	if e.searchOpts.maxResults == 1 && e.iter.LocatePoint(cb.Center()) {
 		e.processEdges(&queryQueueEntry{
 			distance:  e.target.distance().zero(),
 			id:        e.iter.CellID(),
@@ -784,7 +792,7 @@ func (e *EdgeQuery) processOrEnqueue(id CellID, indexCell *ShapeIndexCell) {
 	}
 	if e.useConservativeCellDistance {
 		// Ensure that "distance" is a lower bound on the true distance to the cell.
-		dist = dist.sub(e.target.distance().fromChordAngle(e.opts.maxError))
+		dist = dist.sub(e.target.distance().fromChordAngle(e.searchOpts.maxError))
 	}
 
 	e.queue.push(&queryQueueEntry{
