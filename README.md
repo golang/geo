@@ -156,7 +156,7 @@ S2PaddedCell         | ✅
 S2Point              | ✅
 S2PointIndex         | ❌
 S2PointSpan          | ❌
-S2PointRegion        | ❌
+S2PointRegion        | ✅ (`Point` implements `Region`)
 S2PointVector        | ✅
 S2Polygon            | 🟡
 S2Polyline           | ✅
@@ -222,17 +222,17 @@ S2Fractal                        | ❌
 S2LoopMeasures                   | ❌
 S2Measures                       | ✅
 S2MemoryTracker                  | ❌
-S2Metrics                        | ❌
+S2Metrics                        | ✅
 S2PointUtil                      | 🟡
 S2PointCompression               | 🟡
 S2PolygonBuilder                 | ❌
-S2PolylineAlignment              | ❌
+S2PolylineAlignment              | 🟡
 S2PolylineMeasures               | ✅
 S2PolylineSimplifier             | ❌
 S2Predicates                     | ✅
-S2Projections                    | ❌
+S2Projections                    | ✅
 S2Random                         | ❌
-S2RectBounder                    | ❌
+S2RectBounder                    | ✅
 S2RegionSharder                  | ❌
 S2RegionTermIndexer              | ❌
 S2ShapeIndexBufferedRegion       | ❌
