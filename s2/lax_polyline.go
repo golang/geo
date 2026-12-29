@@ -45,7 +45,7 @@ func (l *LaxPolyline) Edge(e int) Edge                   { return Edge{l.vertice
 func (l *LaxPolyline) ReferencePoint() ReferencePoint    { return OriginReferencePoint(false) }
 func (l *LaxPolyline) NumChains() int                    { return min(1, l.NumEdges()) }
 func (l *LaxPolyline) Chain(i int) Chain                 { return Chain{0, l.NumEdges()} }
-func (l *LaxPolyline) ChainEdge(i, j int) Edge           { return Edge{l.vertices[j], l.vertices[j+1]} }
+func (l *LaxPolyline) ChainEdge(i, j int) Edge           { return l.Edge(j) }
 func (l *LaxPolyline) ChainPosition(e int) ChainPosition { return ChainPosition{0, e} }
 func (l *LaxPolyline) Dimension() int                    { return 1 }
 func (l *LaxPolyline) IsEmpty() bool                     { return defaultShapeIsEmpty(l) }

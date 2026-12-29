@@ -199,7 +199,7 @@ func (p *Polyline) Chain(chainID int) Chain {
 
 // ChainEdge returns the j-th edge of the i-th edge Chain.
 func (p *Polyline) ChainEdge(chainID, offset int) Edge {
-	return Edge{(*p)[offset], (*p)[offset+1]}
+	return p.Edge(offset)
 }
 
 // ChainPosition returns a pair (i, j) such that edgeID is the j-th edge
