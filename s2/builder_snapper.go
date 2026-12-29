@@ -355,7 +355,8 @@ const (
 type IntLatLngSnapper struct {
 	exponent   int
 	snapRadius s1.Angle
-	from, to   s1.Angle
+	from       float64  // grid units per degree
+	to         s1.Angle // radians per grid unit
 }
 
 // NewIntLatLngSnapper returns a Snapper with the specified exponent.
@@ -363,11 +364,11 @@ func NewIntLatLngSnapper(exponent int) IntLatLngSnapper {
 	// Precompute the scale factors needed for snapping. Note that these
 	// calculations need to exactly match the ones in s1.Angle to ensure
 	// that the same Points are generated.
-	power := s1.Angle(math.Pow10(exponent))
+	power := math.Pow10(exponent)
 	sf := IntLatLngSnapper{
 		exponent: exponent,
 		from:     power,
-		to:       1 / power,
+		to:       s1.Degree / s1.Angle(power),
 	}
 	sf.snapRadius = sf.minSnapRadiusForExponent(exponent)
 	return sf
@@ -400,11 +401,14 @@ func (sf IntLatLngSnapper) minSnapRadiusForExponent(exponent int) s1.Angle {
 	// Convert to LatLng:                      1.000          1.000
 	// Convert to degrees:                     1.032          2.063
 	// Scale by 10**exp:                       0.786          1.571
-	// Round to integer: 0.5 * s1.Degrees(sf.to)
+	// Round to integer: 0.5 * sf.to
 	// Scale by 10**(-exp):                    1.375          2.749
 	// Convert to radians:                     1.252          1.503
 	// ------------------------------------------------------------
 	// Total (except for rounding)             5.445          8.886
+	//
+	// These are the bounds from C++. Go does the last two steps with a single
+	// multiplication by sf.to, whose error is strictly smaller than their sum.
 	//
 	// The maximum error when converting the LatLng back to a Point is
 	//
@@ -456,9 +460,9 @@ func (sf IntLatLngSnapper) MinVertexSeparation() s1.Angle {
 	// 2. Best asymptotic bound: This bound bound is derived by observing we
 	//    only select a new site when it is at least snapRadius away from all
 	//    existing sites, and snapping a vertex can move it by up to
-	//    ((1 / sqrt(2)) * sf.to) degrees.
+	//    ((1 / sqrt(2)) * sf.to) radians.
 	return max(0.471*sf.snapRadius, // sqrt(2)/3 in the plane
-		sf.snapRadius-s1.Degree*s1.Angle(1/math.Sqrt2)*sf.to)
+		sf.snapRadius-(1/math.Sqrt2)*sf.to)
 }
 
 // MinEdgeVertexSeparation reports the minimum separation between edges
@@ -471,7 +475,7 @@ func (sf IntLatLngSnapper) MinEdgeVertexSeparation() s1.Angle {
 	// approaches 0.5 * snapRadius asymptotically.
 	//
 	// 1. Constant bound: In the plane, the worst-case configuration has an
-	//    edge-vertex separation of ((1 / sqrt(13)) * sf.to) degrees.
+	//    edge-vertex separation of ((1 / sqrt(13)) * sf.to) radians.
 	//    The unit test verifies this, except that on the sphere the ratio is
 	//    slightly lower when small exponents such as E1 are used
 	//    (0.2772589 vs 0.2773501).
@@ -489,7 +493,7 @@ func (sf IntLatLngSnapper) MinEdgeVertexSeparation() s1.Angle {
 	//    bound approaches 0.5 * snapRadius as the snap radius becomes large
 	//    relative to the grid spacing.
 	vertexSep := sf.MinVertexSeparation()
-	return max(0.277*s1.Degree*sf.to, // 1/sqrt(13) in the plane
+	return max(0.277*sf.to, // 1/sqrt(13) in the plane
 		0.222*sf.snapRadius, // 2/9 in the plane
 		0.5*(vertexSep/sf.snapRadius)*vertexSep)
 }
@@ -499,7 +503,13 @@ func (sf IntLatLngSnapper) SnapPoint(point Point) Point {
 	// TODO(rsned): C++ DCHECK's on exponent being in valid range. What should we
 	// do when it's bad here.
 	input := LatLngFromPoint(point)
-	lat := s1.Angle(roundAngle(input.Lat * sf.from))
-	lng := s1.Angle(roundAngle(input.Lng * sf.from))
-	return PointFromLatLng(LatLng{lat * sf.to, lng * sf.to})
+	// Convert through int64 to canonicalize -0.0 to +0.0.
+	lat := int64(math.RoundToEven(input.Lat.Degrees() * sf.from))
+	lng := int64(math.RoundToEven(input.Lng.Degrees() * sf.from))
+	// Clamp to the valid range: for exponents 2, 3, and 5, multiplying
+	// ±90*10^exp or ±180*10^exp by sf.to rounds 1 ULP past the bound, flipping
+	// the sign of cos(lat) or sin(lng) and breaking idempotency.
+	latRad := clamp(s1.Angle(lat)*sf.to, -math.Pi/2, math.Pi/2)
+	lngRad := clamp(s1.Angle(lng)*sf.to, -math.Pi, math.Pi)
+	return PointFromLatLng(LatLng{latRad, lngRad})
 }

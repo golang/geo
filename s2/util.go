@@ -14,20 +14,7 @@
 
 package s2
 
-import (
-	"cmp"
-
-	"github.com/golang/geo/s1"
-)
-
-// roundAngle returns the value rounded to nearest as an int32.
-// This does not match C++ exactly for the case of x.5.
-func roundAngle(val s1.Angle) int32 {
-	if val < 0 {
-		return int32(val - 0.5)
-	}
-	return int32(val + 0.5)
-}
+import "cmp"
 
 // clamp restricts a value to be within the range [lo, hi].
 func clamp[T cmp.Ordered](x, lo, hi T) T {
