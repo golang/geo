@@ -367,6 +367,40 @@ func TestCapRectBounds(t *testing.T) {
 	}
 }
 
+func TestCapRectBoundAntimeridian(t *testing.T) {
+	const epsilon = 1e-13
+
+	// Caps on the equator whose western edge is at longitude -180.
+	tests := []struct {
+		lngDeg    float64
+		radiusDeg float64
+		lngHiDeg  float64
+	}{
+		{lngDeg: -180, radiusDeg: 0, lngHiDeg: 180},
+		{lngDeg: -179, radiusDeg: 1, lngHiDeg: -178},
+		{lngDeg: -170, radiusDeg: 10, lngHiDeg: -160},
+		{lngDeg: -135, radiusDeg: 45, lngHiDeg: -90},
+	}
+
+	edge := PointFromLatLng(LatLngFromDegrees(0, -180))
+	for _, test := range tests {
+		c := CapFromCenterAngle(PointFromLatLng(LatLngFromDegrees(0, test.lngDeg)), s1.Angle(test.radiusDeg)*s1.Degree)
+		r := c.RectBound()
+		if !r.IsValid() {
+			t.Errorf("%v.RectBound() = %v, want a valid Rect", c, r)
+		}
+		if !r.ContainsPoint(edge) {
+			t.Errorf("%v.RectBound() = %v, does not contain %v", c, r, edge)
+		}
+		if got := s1.Angle(r.Lng.Lo).Degrees(); !float64Near(got, 180, epsilon) {
+			t.Errorf("%v.RectBound().Lng.Lo = %v degrees, want 180", c, got)
+		}
+		if got := s1.Angle(r.Lng.Hi).Degrees(); !float64Near(got, test.lngHiDeg, epsilon) {
+			t.Errorf("%v.RectBound().Lng.Hi = %v degrees, want %v", c, got, test.lngHiDeg)
+		}
+	}
+}
+
 func TestCapAddPoint(t *testing.T) {
 	const epsilon = 1e-14
 	tests := []struct {
