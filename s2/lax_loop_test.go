@@ -89,8 +89,9 @@ func TestLaxLoopNonEmptyLoop(t *testing.T) {
 }
 
 func TestLaxLoopOneVertexChainEdge(t *testing.T) {
-	shape := Shape(LaxLoopFromPoints(parsePoints("1:1")))
-	if got, want := shape.ChainEdge(0, 0), shape.Edge(0); got != want {
+	pt := parsePoint("1:1")
+	shape := Shape(LaxLoopFromPoints([]Point{pt}))
+	if got, want := shape.ChainEdge(0, 0), (Edge{pt, pt}); got != want {
 		t.Errorf("shape.ChainEdge(0, 0) = %v, want %v", got, want)
 	}
 }
