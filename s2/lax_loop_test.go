@@ -70,6 +70,9 @@ func TestLaxLoopNonEmptyLoop(t *testing.T) {
 		if got, want := edge.V1, vertices[(i+1)%len(vertices)]; got != want {
 			t.Errorf("%d. edge.V1 = %v, want %v", i, got, want)
 		}
+		if got, want := shape.ChainEdge(0, i), edge; got != want {
+			t.Errorf("shape.ChainEdge(0, %d) = %v, want %v", i, got, want)
+		}
 	}
 	if got, want := shape.Dimension(), 2; got != want {
 		t.Errorf("shape.Dimension() = %v, want %v", got, want)
@@ -82,6 +85,14 @@ func TestLaxLoopNonEmptyLoop(t *testing.T) {
 	}
 	if shape.ReferencePoint().Contained {
 		t.Errorf("shape.ReferencePoint().Contained = true, want false")
+	}
+}
+
+func TestLaxLoopOneVertexChainEdge(t *testing.T) {
+	pt := parsePoint("1:1")
+	shape := Shape(LaxLoopFromPoints([]Point{pt}))
+	if got, want := shape.ChainEdge(0, 0), (Edge{pt, pt}); got != want {
+		t.Errorf("shape.ChainEdge(0, 0) = %v, want %v", got, want)
 	}
 }
 

@@ -507,7 +507,7 @@ func (l *Loop) Chain(chainID int) Chain {
 
 // ChainEdge returns the j-th edge of the i-th edge chain.
 func (l *Loop) ChainEdge(chainID, offset int) Edge {
-	return Edge{l.Vertex(offset), l.Vertex(offset + 1)}
+	return l.Edge(offset)
 }
 
 // ChainPosition returns a ChainPosition pair (i, j) such that edgeID is the
