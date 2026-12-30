@@ -110,26 +110,41 @@ func CellUnionFromIntersection(x, y CellUnion) CellUnion {
 	return cu
 }
 
+// firstNotBefore returns the first index in x whose cell does not lie
+// entirely before id, or len(x) if there is no such cell.
+func firstNotBefore(x CellUnion, id CellID) int {
+	idMin := id.RangeMin()
+	return sort.Search(len(x), func(i int) bool {
+		return x[i].RangeMax() >= idMin
+	})
+}
+
 // CellUnionFromIntersectionWithCellID creates a CellUnion from the intersection
 // of a CellUnion with the given CellID. This can be useful for splitting a
 // CellUnion into chunks.
 func CellUnionFromIntersectionWithCellID(x CellUnion, id CellID) CellUnion {
-	var cu CellUnion
-	// If x contains id, the intersection is just id.
-	if x.ContainsCellID(id) {
-		cu = append(cu, id)
+	i := firstNotBefore(x, id)
+	// Only this cell can contain id.
+	if i < len(x) && x[i].Contains(id) {
+		return CellUnion{id}
+	}
+
+	// Otherwise, collect the cells contained by id.
+	j := i
+	idMax := id.RangeMax()
+	for j < len(x) && x[j] <= idMax {
+		j++
+	}
+	if j == i {
+		return CellUnion{}
+	}
+
+	cu := slices.Clone(x[i:j])
+	// A valid union can still contain four siblings. Preserve the
+	// normalized result without sorting or copying normalized runs again.
+	if len(cu) >= 4 && !cu.IsNormalized() {
 		cu.Normalize()
-		return cu
 	}
-
-	// Otherwise, id may contain multiple cells of x.
-	// We skip to the first overlapping cell and collect all cells within id's range.
-	idmax := id.RangeMax()
-	for i := x.lowerBound(0, len(x), id.RangeMin()); i < len(x) && x[i] <= idmax; i++ {
-		cu = append(cu, x[i])
-	}
-
-	cu.Normalize()
 	return cu
 }
 
@@ -138,13 +153,8 @@ func CellUnionFromIntersectionWithCellID(x CellUnion, id CellID) CellUnion {
 func (cu *CellUnion) cellUnionDifferenceInternal(xid CellID, y CellUnion) {
 	var lo, hi int
 	if len(y) > 0 {
-		idMin := xid.RangeMin()
-
 		// Find the range of cells in y that could overlap with xid.
-		lo = sort.Search(len(y), func(i int) bool {
-			return y[i].RangeMax() >= idMin
-		})
-
+		lo = firstNotBefore(y, xid)
 		idMax := xid.RangeMax()
 
 		// Find first cell past our range.

@@ -21,6 +21,7 @@ import (
 	"math/rand"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/golang/geo/r1"
@@ -778,6 +779,45 @@ func TestCellUnionFromRange(t *testing.T) {
 	}
 }
 
+func TestCellUnionFromIntersectionWithCellID(t *testing.T) {
+	first, last := CellIDFromFace(0), CellIDFromFace(5)
+	p := CellIDFromFace(2).ChildBeginAtLevel(10).Next()
+	x := CellUnion{p.Prev(), p, p.Next()}
+	children := p.Children()
+	flanked := CellUnion{children[0].Prev(), children[0], children[2], children[3].Next()}
+
+	for _, test := range []struct {
+		name string
+		x    CellUnion
+		id   CellID
+		want CellUnion
+	}{
+		{"first", x, x[0], CellUnion{x[0]}},
+		{"middle", x, p, CellUnion{p}},
+		{"last", x, x[2], CellUnion{x[2]}},
+		{"singleton", CellUnion{p}, p, CellUnion{p}},
+		{"descendant", x, children[2], CellUnion{children[2]}},
+		{"rightmost_leaf", x, p.RangeMax(), CellUnion{p.RangeMax()}},
+		{"empty", nil, p, CellUnion{}},
+		{"before", x, first, CellUnion{}},
+		{"after", x, last, CellUnion{}},
+		{"gap", CellUnion{x[0], x[2]}, p, CellUnion{}},
+		{"adjacent_before", CellUnion{p}, p.Prev().RangeMax(), CellUnion{}},
+		{"adjacent_after", CellUnion{p}, p.Next().RangeMin(), CellUnion{}},
+		{"flanked", flanked, p, CellUnion{children[0], children[2]}},
+		{"four_siblings", children[:], p, CellUnion{p}},
+		{"face_0", CellUnion{first, last}, first.RangeMin(), CellUnion{first.RangeMin()}},
+		{"face_5", CellUnion{first, last}, last.RangeMax(), CellUnion{last.RangeMax()}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := CellUnionFromIntersectionWithCellID(test.x, test.id)
+			if !slices.Equal(got, test.want) {
+				t.Errorf("CellUnionFromIntersectionWithCellID(%v, %v) = %v, want %v", test.x, test.id, got, test.want)
+			}
+		})
+	}
+}
+
 func TestCellUnionFromUnionDiffIntersection(t *testing.T) {
 	const iters = 2000
 	for range iters {
@@ -1252,6 +1292,37 @@ func TestCellUnionFromDifference(t *testing.T) {
 			reunion := CellUnionFromUnion(got, intersection)
 			if !reunion.Equal(tt.x) {
 				t.Errorf("(x-y) ∪ (x∩y) = %v, want %v", reunion, tt.x)
+			}
+		})
+	}
+}
+
+func BenchmarkCellUnionFromIntersectionWithCellID(b *testing.B) {
+	for _, size := range []int{8, 1024, 65536} {
+		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
+			// Take alternate cells so the union is normalized.
+			x := make(CellUnion, size)
+			id := CellIDFromFace(0).ChildBeginAtLevel(10)
+			for i := range x {
+				x[i] = id
+				id = id.Next().Next()
+			}
+
+			last := x[size-1]
+			for _, query := range []struct {
+				name string
+				id   CellID
+			}{
+				{"tail", last.Parent(9)}, // Intersects the last two cells.
+				{"contained", last.ChildBegin()},
+				{"disjoint", last.Next()},
+			} {
+				b.Run("case="+query.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						CellUnionFromIntersectionWithCellID(x, query.id)
+					}
+				})
 			}
 		})
 	}
