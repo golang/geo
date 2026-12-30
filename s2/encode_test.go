@@ -137,7 +137,7 @@ const (
 	// Rect from Center=(80,170), Size=(40,60)
 	encodedRectCentersize = "0165732D3852C1F03F182D4454FB21F93FF75B8A41358C03408744E74A185706C0"
 
-	// R2Rect - Not yet implemented.
+	// r2.Rect - Not yet implemented.
 	// RegionIntersection - Not yet implemented.
 	// RegionUnion - Not yet implemented.
 )

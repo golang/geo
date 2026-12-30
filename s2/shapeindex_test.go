@@ -725,7 +725,7 @@ func TestShapeIndexRandomUpdates(t *testing.T) {
 		add(loop)
 	}
 
-	// Two clockwise loops around S2Cell cube vertices.
+	// Two clockwise loops around Cell cube vertices.
 	add(RegularLoop(PointFromCoords(-1, 1, 1), s1.Angle(math.Pi-0.001), 10))
 	add(RegularLoop(PointFromCoords(-1, -1, -1), s1.Angle(math.Pi-0.001), 10))
 

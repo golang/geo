@@ -63,7 +63,7 @@ func PointFromCoords(x, y, z float64) Point {
 // It should *not* be a point that is commonly used in edge tests in order
 // to avoid triggering code to handle degenerate cases (this rules out the
 // north and south poles). It should also not be on the boundary of any
-// low-level S2Cell for the same reason.
+// low-level Cell for the same reason.
 func OriginPoint() Point {
 	return Point{r3.Vector{X: -0.0099994664350250197, Y: 0.0025924542609324121, Z: 0.99994664350250195}}
 }
@@ -246,7 +246,7 @@ func (p *Point) decode(d *decoder) {
 // Ortho returns a unit-length vector that is orthogonal to "a".  Satisfies
 // Ortho(-a) = -Ortho(a) for all a.
 //
-// Note that Vector3 also defines an "Ortho" method, but this one is
+// Note that r3.Vector also defines an "Ortho" method, but this one is
 // preferred for use in S2 code because it explicitly tries to avoid result
 // coordinates that are zero. (This is a performance optimization that
 // reduces the amount of time spent in functions that handle degeneracies.)

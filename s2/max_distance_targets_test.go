@@ -164,7 +164,7 @@ func TestDistanceTargetMaxCellTargetVisitContainingShapes(t *testing.T) {
 	}
 
 	// For a larger antipodal cell that properly contains one or more index
-	// cells, all shapes that intersect the first such cell in S2CellId order are
+	// cells, all shapes that intersect the first such cell in CellID order are
 	// returned.  In the test below, this happens to again be the 1st and 3rd
 	// polygons (whose shape_ids are 2 and 4).
 	target2 := NewMaxDistanceToCellTarget(CellFromCellID(targetCell.ID().Parent(5)))
@@ -525,7 +525,7 @@ func TestDistanceTargetMaxShapeIndexTargetVisitContainingShapes(t *testing.T) {
 	target := NewMaxDistanceToShapeIndexTarget(targetIndex)
 
 	// These are the shape_ids of the 1st, 2nd, and 4th polygons of "index"
-	// (noting that the 4 points are represented by one S2PointVectorShape).
+	// (noting that the 4 points are represented by one PointVector).
 	if got, want := containingShapesForTarget(target, index, 5), []int{5, 6, 8}; !reflect.DeepEqual(got, want) {
 		t.Errorf("containingShapesForTarget(%v, %q, 5) = %+v, want %+v", target, shapeIndexDebugString(index, false), got, want)
 	}

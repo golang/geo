@@ -191,7 +191,7 @@ func (e *EdgeCrosser) crossingSign(d Point, bda Direction) Crossing {
 	// At this point, a very common situation is that A,B,C,D are four points on
 	// a line such that AB does not overlap CD. (For example, this happens when
 	// a line or curve is sampled finely, or when geometry is constructed by
-	// computing the union of S2CellIds.) Most of the time, we can determine
+	// computing the union of CellIDs.) Most of the time, we can determine
 	// that AB and CD do not intersect using the two outward-facing
 	// tangents at A and B (parallel to AB) and testing whether AB and CD are on
 	// opposite sides of the plane perpendicular to one of these tangents. This

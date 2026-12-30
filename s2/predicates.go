@@ -989,7 +989,7 @@ func exactIntersectionOrdering(a, b, c, d, m, n r3.PreciseVector) int {
 // diff = prod1 - prod0;
 //
 // {
-//   # A,B,C, and D are meant to be normalized S2Point values, so their
+//   # A,B,C, and D are meant to be normalized Point values, so their
 //   # magnitude will be at most 1.  M and N are allowed to be unnormalized cell
 //   # edge normals, so their magnitude can be up to sqrt(2).  In each case the
 //   # components will be at most one.
@@ -1065,7 +1065,7 @@ func exactIntersectionOrdering(a, b, c, d, m, n r3.PreciseVector) int {
 // diff  = ndota*xdotb - ndotb*xdota;
 //
 // {
-//   # A and B are meant to be normalized S2Point values, so their magnitude
+//   # A and B are meant to be normalized Point values, so their magnitude
 //   will # be at most 1.  X and Y are allowed to be unnormalized cell edge
 //   normals, so # their magnitude can be up to sqrt(2).  In each case the
 //   components will be # at most one.

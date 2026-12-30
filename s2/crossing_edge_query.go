@@ -260,7 +260,7 @@ func (c *CrossingEdgeQuery) getCellsForEdge(a, b Point) {
 		c.b = segment.b
 
 		// Optimization: rather than always starting the recursive subdivision at
-		// the top level face cell, instead we start at the smallest S2CellId that
+		// the top level face cell, instead we start at the smallest CellID that
 		// contains the edge (the edge root cell). This typically lets us skip
 		// quite a few levels of recursion since most edges are short.
 		edgeBound := r2.RectFromPoints(c.a, c.b)
