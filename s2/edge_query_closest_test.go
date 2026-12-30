@@ -15,7 +15,6 @@
 package s2
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -326,12 +325,15 @@ func BenchmarkEdgeQueryFindEdges(b *testing.B) {
 	}
 
 	for _, bench := range benchmarks {
-		for _, g := range generators {
-			bench.opts.indexGenerator = g.gen
-			b.Run(fmt.Sprintf("%s/%s", bench.benchCase, g.name), func(b *testing.B) {
-				benchmarkEdgeQueryFindClosest(b, bench.opts)
-			})
-		}
+		b.Run("case="+bench.benchCase, func(b *testing.B) {
+			for _, g := range generators {
+				b.Run("gen="+g.name, func(b *testing.B) {
+					opts := *bench.opts
+					opts.indexGenerator = g.gen
+					benchmarkEdgeQueryFindClosest(b, opts)
+				})
+			}
+		})
 	}
 }
 

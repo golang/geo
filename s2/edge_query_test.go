@@ -571,11 +571,11 @@ func testEdgeQueryWithGenerator(t *testing.T,
 // some changes to not use just the Closest variants of parts.
 // Furthest isn't doing anything different under the covers than Closest, so there
 // isn't really a huge need for benchmarking both.
-func benchmarkEdgeQueryFindClosest(b *testing.B, bmOpts *edgeQueryBenchmarkOptions) {
+func benchmarkEdgeQueryFindClosest(b *testing.B, bmOpts edgeQueryBenchmarkOptions) {
 	index := NewShapeIndex()
 	opts := NewClosestEdgeQueryOptions().MaxResults(1).IncludeInteriors(bmOpts.includeInteriors)
 
-	radius := kmToAngle(bmOpts.radiusKm.Radians())
+	radius := kmToAngle(bmOpts.radiusKm)
 	if bmOpts.maxDistanceFraction > 0 {
 		opts.DistanceLimit(s1.ChordAngleFromAngle(s1.Angle(bmOpts.maxDistanceFraction) * radius))
 	}
@@ -586,29 +586,29 @@ func benchmarkEdgeQueryFindClosest(b *testing.B, bmOpts *edgeQueryBenchmarkOptio
 	opts.UseBruteForce(*benchmarkBruteForce)
 	query := NewClosestEdgeQuery(index, opts)
 
-	var targets []distanceTarget
-
 	// To follow the sizing on the C++ tests to ease comparisons, the number of
 	// edges in the index range on 3 * 4^n (up to ~48k by default).
 	bmOpts.numIndexEdges = 3
 	for n := 1; n <= *benchmarkEdgeQueryRange; n++ {
 		bmOpts.numIndexEdges *= 4
-		b.Run(fmt.Sprintf("%d", bmOpts.numIndexEdges),
+		b.Run(fmt.Sprintf("edges=%d", bmOpts.numIndexEdges),
 			func(b *testing.B) {
 				// TODO(rsned): Return value 2 here is the slice of target
 				// ShapeIndexes. Incorporate it once ShapeIndexTargets
 				// are able to be used in tests.
-				targets, _ = generateEdgeQueryWithTargets(bmOpts, query, index)
-				for i := 0; i < b.N; i++ {
+				targets, _ := generateEdgeQueryWithTargets(&bmOpts, query, index)
+				b.ReportAllocs()
+				i := 0
+				for b.Loop() {
 					// TODO(rsned): In the reference C++ benchmark
 					// they use the tooling to split the benchmark
 					// run iterations up into kNumIndexSamples (8)
 					// times and pause to generate a new geometry
 					// and targets to do so.  If the current set
 					// of Go benchmark results are not sufficient, see
-					// about incorporating that same behavior using
-					// b.N to estimate when to pause and recreate.
+					// about incorporating that same behavior.
 					query.FindEdges(targets[i%len(targets)])
+					i++
 				}
 			})
 	}
@@ -624,7 +624,7 @@ type edgeQueryBenchmarkOptions struct {
 	targetType               queryTargetType
 	numTargetEdges           int
 	chooseTargetFromIndex    bool
-	radiusKm                 s1.Angle
+	radiusKm                 float64
 	maxDistanceFraction      float64
 	maxErrorFraction         float64
 	targetRadiusFraction     float64
@@ -671,11 +671,12 @@ func generateEdgeQueryWithTargets(opts *edgeQueryBenchmarkOptions, query *EdgeQu
 	// Replace with r := rand.New(rand.NewSource(opts.randomSeed)) and pass through.
 	r := rand.New(rand.NewSource(opts.randomSeed))
 	opts.randomSeed++
-	indexCap := CapFromCenterAngle(randomPoint(r), opts.radiusKm)
+	indexCap := CapFromCenterAngle(randomPoint(r), kmToAngle(opts.radiusKm))
 
 	query.Reset()
 	queryIndex.Reset()
 	opts.indexGenerator(indexCap, opts.numIndexEdges, queryIndex)
+	queryIndex.Build()
 
 	targets = make([]distanceTarget, 0)
 	targetIndexes = make([]*ShapeIndex, 0)
@@ -687,10 +688,10 @@ func generateEdgeQueryWithTargets(opts *edgeQueryBenchmarkOptions, query *EdgeQu
 	}
 
 	for i := 0; i < numTargets; i++ {
-		targetDist := fractionToRadius(opts.centerSeparationFraction, opts.radiusKm.Radians())
+		targetDist := fractionToRadius(opts.centerSeparationFraction, opts.radiusKm)
 		targetCap := CapFromCenterAngle(
 			sampleBoundaryFromCap(CapFromCenterAngle(indexCap.Center(), targetDist)),
-			fractionToRadius(opts.targetRadiusFraction, opts.radiusKm.Radians()))
+			fractionToRadius(opts.targetRadiusFraction, opts.radiusKm))
 
 		switch opts.targetType {
 		case queryTypePoint:
@@ -763,9 +764,8 @@ func sampleEdgeFromIndex(index *ShapeIndex) Edge {
 
 func sampleCellFromIndex(index *ShapeIndex) CellID {
 	iter := index.Iterator()
-	for i := randomUniformInt(len(index.cells)); i >= 0; i-- {
+	for range randomUniformInt(len(index.cells)) {
 		iter.Next()
-		continue
 	}
 	return iter.CellID()
 }

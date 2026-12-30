@@ -1236,11 +1236,11 @@ func benchmarkPoints(n int) []Point {
 
 func BenchmarkSign(b *testing.B) {
 	pts := benchmarkPoints(256)
-	b.ResetTimer()
+	b.ReportAllocs()
 	// The next triple of points to test depends on the result of the previous
 	// call so the calls cannot be optimized away.
 	j := 0
-	for range b.N {
+	for b.Loop() {
 		if Sign(pts[j], pts[j+1], pts[j+2]) {
 			j++
 		}
@@ -1255,11 +1255,11 @@ func BenchmarkSign(b *testing.B) {
 // checks in RobustSign to compare the performance to that of Sign().
 func BenchmarkRobustSignSimple(b *testing.B) {
 	pts := benchmarkPoints(256)
-	b.ResetTimer()
+	b.ReportAllocs()
 	// The next triple of points to test depends on the result of the previous
 	// call so the calls cannot be optimized away.
 	j := 0
-	for range b.N {
+	for b.Loop() {
 		if RobustSign(pts[j], pts[j+1], pts[j+2]) == Clockwise {
 			j++
 		}
@@ -1274,7 +1274,8 @@ func BenchmarkRobustSignSimple(b *testing.B) {
 // quite collinear, so the tests have to use most of the calculations of RobustSign
 // before getting to an answer.
 func BenchmarkRobustSignNearCollinear(b *testing.B) {
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		RobustSign(poA, poB, poC)
 	}
 }

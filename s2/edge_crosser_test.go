@@ -225,7 +225,7 @@ func BenchmarkCrossingSign(b *testing.B) {
 	a, c := parsePoint("0:-1"), parsePoint("-1:0")
 	bb, d := parsePoint("0:1"), parsePoint("1:0")
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		CrossingSign(a, bb, c, d)
 	}
 }
@@ -234,7 +234,7 @@ func BenchmarkEdgeOrVertexCrossing(b *testing.B) {
 	a, c := parsePoint("0:-1"), parsePoint("-1:0")
 	bb, d := parsePoint("0:1"), parsePoint("1:0")
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		EdgeOrVertexCrossing(a, bb, c, d)
 	}
 }
@@ -243,7 +243,7 @@ func BenchmarkEdgeCrosserChainCrossingSign(b *testing.B) {
 	a, bb := parsePoint("0:-1"), parsePoint("0:1")
 	chain := parsePoints("-1:0, 1:0, -1:0.5, 1:0.5, -1:-0.5, 1:-0.5")
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		crosser := NewChainEdgeCrosser(a, bb, chain[0])
 		for _, p := range chain[1:] {
 			crosser.ChainCrossingSign(p)

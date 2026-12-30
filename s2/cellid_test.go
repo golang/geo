@@ -1078,11 +1078,9 @@ func BenchmarkAllNeighbors(b *testing.B) {
 	cases := []int{level, level + 2, level + 4}
 
 	for _, n := range cases {
-		b.Run(fmt.Sprintf("level%d", n), func(b *testing.B) {
-			b.ResetTimer()
+		b.Run(fmt.Sprintf("level=%d", n), func(b *testing.B) {
 			b.ReportAllocs()
-
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				cellID.AllNeighbors(n)
 			}
 		})

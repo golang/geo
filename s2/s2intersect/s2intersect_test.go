@@ -47,13 +47,15 @@ func BenchmarkPair(b *testing.B) {
 	cus := capCoverings(rc)[:2]
 
 	b.Run("Find", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
+		b.ReportAllocs()
+		for b.Loop() {
 			Find(cus)
 		}
 	})
 
 	b.Run("CellUnionFromIntersection", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
+		b.ReportAllocs()
+		for b.Loop() {
 			s2.CellUnionFromIntersection(cus[0], cus[1])
 		}
 	})

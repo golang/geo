@@ -2210,18 +2210,18 @@ func BenchmarkLoopContainsPoint(b *testing.B) {
 	// quick-rejection code path).
 
 	// C++ ranges from 4 -> 256k by powers of 2 for number of vertices for benchmarking.
-	vertices := 4
-	for n := 1; n <= 17; n++ {
-		b.Run(fmt.Sprintf("%d", vertices),
+	for vertices := 4; vertices <= 1<<18; vertices *= 2 {
+		b.Run(fmt.Sprintf("vertices=%d", vertices),
 			func(b *testing.B) {
-				b.StopTimer()
-				loops := make([]*Loop, numLoopSamples)
-				for i := range numLoopSamples {
-					loops[i] = RegularLoop(randomPoint(), kmToAngle(10.0), vertices)
+				// Bound setup memory/time for very large loops (<= 262k total vertices).
+				samples := min(numLoopSamples, max(1, (1<<18)/vertices))
+				loops := make([]*Loop, samples)
+				for i := range samples {
+					loops[i] = RegularLoop(randomPoint(), kmToAngle(defaultRadiusKm), vertices)
+					loops[i].index.Build()
 				}
 
-				queries := make([][]Point, numLoopSamples)
-
+				queries := make([][]Point, samples)
 				for i, loop := range loops {
 					queries[i] = make([]Point, numQueriesPerLoop)
 					for j := range numQueriesPerLoop {
@@ -2229,12 +2229,15 @@ func BenchmarkLoopContainsPoint(b *testing.B) {
 					}
 				}
 
-				b.StartTimer()
-				for i := 0; i < b.N; i++ {
-					loops[i%numLoopSamples].ContainsPoint(queries[i%numLoopSamples][i%numQueriesPerLoop])
+				b.ReportAllocs()
+				i := 0
+				for b.Loop() {
+					loopIdx := i % samples
+					queryIdx := (i / samples) % numQueriesPerLoop
+					loops[loopIdx].ContainsPoint(queries[loopIdx][queryIdx])
+					i++
 				}
 			})
-		vertices *= 2
 	}
 }
 
