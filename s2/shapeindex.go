@@ -562,13 +562,6 @@ type removedShape struct {
 	edges                 []Edge
 }
 
-// There are three basic states the index can be in.
-const (
-	stale    int32 = iota // There are pending updates.
-	updating              // Updates are currently being applied.
-	fresh                 // There are no pending updates.
-)
-
 // ShapeIndex indexes a set of Shapes, where a Shape is some collection of edges
 // that optionally defines an interior. It can be used to represent a set of
 // points, a set of polylines, or a set of polygons. For Shapes that have
@@ -610,8 +603,8 @@ type ShapeIndex struct {
 	// Track the ordered list of cell IDs.
 	cells []CellID
 
-	// The current status of the index; accessed atomically.
-	status int32
+	// fresh reports whether there are no pending updates.
+	fresh atomic.Bool
 
 	// Additions and removals are queued and processed on the first subsequent
 	// query. There are several reasons to do this:
@@ -630,8 +623,9 @@ type ShapeIndex struct {
 	// make this thread-safe in general, but simply to hide the fact that
 	// we defer some of the indexing work until query time.
 	//
-	// This mutex protects all of following fields in the index.
-	mu sync.RWMutex
+	// mu serializes lazy updates in maybeApplyUpdates and protects the pending
+	// update fields below (as well as cellMap and cells while an update runs).
+	mu sync.Mutex
 
 	// pendingAdditionsPos is the index of the first entry that has not been processed
 	// via applyUpdatesInternal.
@@ -644,13 +638,13 @@ type ShapeIndex struct {
 
 // NewShapeIndex creates a new ShapeIndex.
 func NewShapeIndex() *ShapeIndex {
-	return &ShapeIndex{
+	s := &ShapeIndex{
 		maxEdgesPerCell: 10,
 		shapes:          make(map[int32]Shape),
 		cellMap:         make(map[CellID]*ShapeIndexCell),
-		cells:           nil,
-		status:          fresh,
 	}
+	s.fresh.Store(true)
+	return s
 }
 
 // Iterator returns an iterator for this index.
@@ -697,7 +691,7 @@ func (s *ShapeIndex) Reset() {
 	s.cells = nil
 	s.pendingAdditionsPos = 0
 	s.pendingRemovals = nil
-	atomic.StoreInt32(&s.status, fresh)
+	s.fresh.Store(true)
 }
 
 // NumEdges returns the number of edges in this index.
@@ -754,7 +748,7 @@ func (s *ShapeIndex) idForShape(shape Shape) int32 {
 func (s *ShapeIndex) Add(shape Shape) int32 {
 	s.shapes[s.nextID] = shape
 	s.nextID++
-	atomic.StoreInt32(&s.status, stale)
+	s.fresh.Store(false)
 	return s.nextID - 1
 }
 
@@ -791,7 +785,7 @@ func (s *ShapeIndex) Remove(shape Shape) {
 	}
 
 	s.pendingRemovals = append(s.pendingRemovals, removed)
-	atomic.StoreInt32(&s.status, stale)
+	s.fresh.Store(false)
 }
 
 // Build triggers the update of the index. Calls to Add and Release are normally
@@ -813,7 +807,7 @@ func (s *ShapeIndex) Build() {
 // built in a different thread. This is fine for the intended use (as an
 // efficiency hint), but it should not be used by internal methods.
 func (s *ShapeIndex) IsFresh() bool {
-	return atomic.LoadInt32(&s.status) == fresh
+	return s.fresh.Load()
 }
 
 // isFirstUpdate reports if this is the first update to the index.
@@ -829,19 +823,20 @@ func (s *ShapeIndex) isShapeBeingRemoved(shapeID int32) bool {
 	return shapeID < s.pendingAdditionsPos
 }
 
-// maybeApplyUpdates checks if the index pieces have changed, and if so, applies pending updates.
+// maybeApplyUpdates applies any pending updates if the index is stale.
 func (s *ShapeIndex) maybeApplyUpdates() {
-	// TODO(roberts): To avoid acquiring and releasing the mutex on every
-	// query, we should use atomic operations when testing whether the status
-	// is fresh and when updating the status to be fresh. This guarantees
-	// that any thread that sees a status of fresh will also see the
-	// corresponding index updates.
-	if atomic.LoadInt32(&s.status) != fresh {
-		s.mu.Lock()
-		s.applyUpdatesInternal()
-		atomic.StoreInt32(&s.status, fresh)
-		s.mu.Unlock()
+	if s.fresh.Load() {
+		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Re-check under the lock so concurrent readers racing to build a stale index
+	// do not run applyUpdatesInternal a second time after another goroutine finished.
+	if s.fresh.Load() {
+		return
+	}
+	s.applyUpdatesInternal()
+	s.fresh.Store(true)
 }
 
 // applyUpdatesInternal does the actual work of updating the index by applying all

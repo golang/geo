@@ -18,6 +18,7 @@ import (
 	"math"
 	"math/rand"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -832,4 +833,32 @@ func TestTrackerSaveAndRestoreStateBefore(t *testing.T) {
 			t.Errorf("after restoreStateBefore(5), isActive = true, want false")
 		}
 	})
+}
+
+func TestShapeIndexConstMethodsThreadSafe(t *testing.T) {
+	// Ported from C++ MutableS2ShapeIndex.ConstMethodsThreadSafe.
+	// Ensure that lazy updates are thread-safe when multiple goroutines
+	// concurrently read a stale index.
+	const (
+		numReaders = 8
+		iters      = 100
+	)
+	index := NewShapeIndex()
+	for range iters {
+		index.Reset()
+		numVertices := max(4, 4*skewedInt(10)) // Up to 4K vertices.
+		index.Add(RegularLoop(randomPoint(), kmToAngle(5), numVertices))
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range numReaders {
+			wg.Go(func() {
+				<-start
+				for it := index.Iterator(); !it.Done(); it.Next() {
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+	}
 }
