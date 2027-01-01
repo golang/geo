@@ -70,6 +70,9 @@ func TestLaxLoopNonEmptyLoop(t *testing.T) {
 		if got, want := edge.V1, vertices[(i+1)%len(vertices)]; got != want {
 			t.Errorf("%d. edge.V1 = %v, want %v", i, got, want)
 		}
+		if got := shape.ChainEdge(0, i); got != edge {
+			t.Errorf("shape.ChainEdge(0, %d) = %v, want %v", i, got, edge)
+		}
 	}
 	if got, want := shape.Dimension(), 2; got != want {
 		t.Errorf("shape.Dimension() = %v, want %v", got, want)

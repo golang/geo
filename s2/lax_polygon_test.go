@@ -258,6 +258,59 @@ func TestLaxPolygonShapeDegenerateLoops(t *testing.T) {
 	}
 }
 
+func TestLaxPolygonFromPolygonHolesReversed(t *testing.T) {
+	// Outer shell with an inner hole and a depth-2 island inside the hole.
+	// Polygon stores all loops in CCW order, so LaxPolygonFromPolygon must
+	// reverse odd-depth hole loops via OrientedVertex while preserving
+	// even-depth shell loops.
+	poly := makePolygon(
+		"0:0, 0:10, 10:10, 10:0; 2:2, 2:8, 8:8, 8:2; 4:4, 4:6, 6:6, 6:4",
+		false,
+	)
+	lax := LaxPolygonFromPolygon(poly)
+	wantChains := [][]Point{
+		parsePoints("0:0, 0:10, 10:10, 10:0"), // depth 0 shell (CCW)
+		parsePoints("8:2, 8:8, 2:8, 2:2"),     // depth 1 hole (reversed CW)
+		parsePoints("4:4, 4:6, 6:6, 6:4"),     // depth 2 island (CCW)
+	}
+	if got, want := lax.NumChains(), len(wantChains); got != want {
+		t.Fatalf("LaxPolygonFromPolygon(poly).NumChains() = %d, want %d", got, want)
+	}
+
+	// Verify each chain's edges match the expected oriented vertex order.
+	for i, verts := range wantChains {
+		chain := lax.Chain(i)
+		if got, want := chain.Length, len(verts); got != want {
+			t.Errorf("lax.Chain(%d).Length = %d, want %d", i, got, want)
+			continue
+		}
+		for j := range verts {
+			want := Edge{verts[j], verts[(j+1)%len(verts)]}
+			if got := lax.ChainEdge(i, j); got != want {
+				t.Errorf("lax.ChainEdge(%d, %d) = %v, want %v", i, j, got, want)
+			}
+		}
+	}
+
+	// Verify containment across depth 0 (shell), depth 1 (hole), and depth 2 (island).
+	insideShell := parsePoint("1:1")
+	insideHole := parsePoint("3:3")
+	insideIsland := parsePoint("5:5")
+	outside := parsePoint("15:15")
+	if !containsBruteForce(lax, insideShell) {
+		t.Errorf("containsBruteForce(lax, %v) = false, want true", insideShell)
+	}
+	if containsBruteForce(lax, insideHole) {
+		t.Errorf("containsBruteForce(lax, %v) = true, want false", insideHole)
+	}
+	if !containsBruteForce(lax, insideIsland) {
+		t.Errorf("containsBruteForce(lax, %v) = false, want true", insideIsland)
+	}
+	if containsBruteForce(lax, outside) {
+		t.Errorf("containsBruteForce(lax, %v) = true, want false", outside)
+	}
+}
+
 func TestLaxPolygonShapeInvertedLoops(t *testing.T) {
 	loops := [][]Point{
 		parsePoints("1:2, 1:1, 2:2"),

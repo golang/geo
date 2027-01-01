@@ -82,6 +82,9 @@ func TestPointVectorBasics(t *testing.T) {
 		if !pt.ApproxEqual(edge.V1) {
 			t.Errorf("shape.Edge(%d).V1 = %v, want %v", i, edge.V1, pt)
 		}
+		if got, want := shape.ChainEdge(i, 0), (Edge{pt, pt}); got != want {
+			t.Errorf("shape.ChainEdge(%d, 0) = %v, want %v", i, got, want)
+		}
 	}
 }
 
