@@ -43,6 +43,56 @@ func TestShapeIndexBasics(t *testing.T) {
 	}
 }
 
+func TestShapeIndexNumShapeIDs(t *testing.T) {
+	index := NewShapeIndex()
+	if got, want := index.NumShapeIDs(), int32(0); got != want {
+		t.Errorf("empty index.NumShapeIDs() = %d, want %d", got, want)
+	}
+
+	s0 := makePolyline("0:0, 0:1")
+	s1 := makePolyline("1:0, 1:1")
+	s2 := makePolyline("2:0, 2:1")
+
+	id0 := index.Add(s0)
+	id1 := index.Add(s1)
+	if got, want := index.NumShapeIDs(), int32(2); got != want {
+		t.Errorf("after 2 adds, index.NumShapeIDs() = %d, want %d", got, want)
+	}
+	if id0 != 0 || id1 != 1 {
+		t.Errorf("assigned IDs = (%d, %d), want (0, 1)", id0, id1)
+	}
+
+	// Removing a shape shrinks Len but does not decrease NumShapeIDs.
+	index.Remove(s0)
+	if got, want := index.Len(), 1; got != want {
+		t.Errorf("after Remove, index.Len() = %d, want %d", got, want)
+	}
+	if got, want := index.NumShapeIDs(), int32(2); got != want {
+		t.Errorf("after Remove, index.NumShapeIDs() = %d, want %d", got, want)
+	}
+	if got := index.Shape(id0); got != nil {
+		t.Errorf("index.Shape(%d) after Remove = %v, want nil", id0, got)
+	}
+	if got := index.Shape(id1); got != s1 {
+		t.Errorf("index.Shape(%d) = %v, want %v", id1, got, s1)
+	}
+
+	// Adding another shape advances NumShapeIDs without reusing removed IDs.
+	id2 := index.Add(s2)
+	if got, want := id2, int32(2); got != want {
+		t.Errorf("third Add ID = %d, want %d", got, want)
+	}
+	if got, want := index.NumShapeIDs(), int32(3); got != want {
+		t.Errorf("after 3rd Add, index.NumShapeIDs() = %d, want %d", got, want)
+	}
+
+	// Reset clears all assigned IDs.
+	index.Reset()
+	if got, want := index.NumShapeIDs(), int32(0); got != want {
+		t.Errorf("after Reset, index.NumShapeIDs() = %d, want %d", got, want)
+	}
+}
+
 func TestShapeIndexAddAfterReset(t *testing.T) {
 	index := NewShapeIndex()
 	index.Add(makePolyline("0:0, 0:1"))
