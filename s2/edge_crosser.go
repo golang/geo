@@ -14,9 +14,7 @@
 
 package s2
 
-import (
-	"math"
-)
+import "github.com/golang/geo/r3"
 
 // EdgeCrosser allows edges to be efficiently tested for intersection with a
 // given fixed edge AB. It is especially efficient when testing for
@@ -37,14 +35,15 @@ import (
 type EdgeCrosser struct {
 	a   Point
 	b   Point
-	aXb Point
+	aXb r3.Vector
 
-	// To reduce the number of calls to expensiveSign, we compute an
-	// outward-facing tangent at A and B if necessary. If the plane
-	// perpendicular to one of these tangents separates AB from CD (i.e., one
-	// edge on each side) then there is no intersection.
-	aTangent Point // Outward-facing tangent at A.
-	bTangent Point // Outward-facing tangent at B.
+	// To reduce the number of calls to expensiveSign, we lazily compute an
+	// outward-facing tangent at A and B when the slow path is entered. If the
+	// plane perpendicular to one of these tangents separates AB from CD (i.e.,
+	// one edge on each side) then there is no intersection.
+	haveTangents bool
+	aTangent     Point // Outward-facing tangent at A.
+	bTangent     Point // Outward-facing tangent at B.
 
 	// The fields below are updated for each vertex in the chain.
 	c   Point     // Previous vertex in the vertex chain.
@@ -62,14 +61,25 @@ func NewEdgeCrosser(a, b Point) *EdgeCrosser {
 // NewEdgeCrosser can be inlined, and then the EdgeCrosser does not escape to
 // the heap when the caller keeps it local.
 func (e *EdgeCrosser) init(a, b Point) {
-	norm := a.PointCross(b)
 	*e = EdgeCrosser{
-		a:        a,
-		b:        b,
-		aXb:      Point{a.Cross(b.Vector)},
-		aTangent: Point{a.Cross(norm.Vector)},
-		bTangent: Point{norm.Cross(b.Vector)},
+		a:   a,
+		b:   b,
+		aXb: a.Cross(b.Vector),
 	}
+}
+
+// triageSignWithCrossProd returns the orientation of (a, b, c) using a
+// precomputed aXb = a.Cross(b.Vector). It is numerically identical to
+// triageSign(a, b, c) while avoiding recomputing the cross product.
+func triageSignWithCrossProd(aXb r3.Vector, c Point) Direction {
+	det := aXb.Dot(c.Vector)
+	if det > maxDeterminantError {
+		return CounterClockwise
+	}
+	if det < -maxDeterminantError {
+		return Clockwise
+	}
+	return Indeterminate
 }
 
 // CrossingSign reports whether the edge AB intersects the edge CD. If any two
@@ -136,7 +146,7 @@ func (e *EdgeCrosser) initChain(a, b, c Point) {
 // The argument must point to a value that persists until the next call.
 func (e *EdgeCrosser) RestartAt(c Point) {
 	e.c = c
-	e.acb = -triageSign(e.a, e.b, e.c)
+	e.acb = -triageSignWithCrossProd(e.aXb, e.c)
 }
 
 // ChainCrossingSign is like CrossingSign, but uses the last vertex passed to one of
@@ -150,7 +160,7 @@ func (e *EdgeCrosser) ChainCrossingSign(d Point) Crossing {
 
 	// Recall that triageSign is invariant with respect to rotating its
 	// arguments, i.e. ABD has the same orientation as BDA.
-	bda := triageSign(e.a, e.b, d)
+	bda := triageSignWithCrossProd(e.aXb, d)
 	if e.acb == -bda && bda != Indeterminate {
 		// The most common case -- triangles have opposite orientations. Save the
 		// current vertex D as the next vertex C, and also save the orientation of
@@ -180,14 +190,18 @@ func (e *EdgeCrosser) EdgeOrVertexChainCrossing(d Point) bool {
 
 // crossingSign handle the slow path of CrossingSign.
 func (e *EdgeCrosser) crossingSign(d Point, bda Direction) Crossing {
-	// Compute the actual result, and then save the current vertex D as the next
-	// vertex C, and save the orientation of the next triangle ACB (which is
-	// opposite to the current triangle BDA).
-	defer func() {
-		e.c = d
-		e.acb = -bda
-	}()
+	res, bda := e.crossingSignInternal(d, bda)
+	// Save the current vertex D as the next vertex C, and save the orientation
+	// of the next triangle ACB (which is opposite to the current triangle BDA).
+	e.c = d
+	e.acb = -bda
+	return res
+}
 
+// crossingSignInternal evaluates the slow path of CrossingSign and returns the
+// crossing classification along with the potentially refined bda orientation so
+// crossingSign can update e.acb without a defer closure.
+func (e *EdgeCrosser) crossingSignInternal(d Point, bda Direction) (Crossing, Direction) {
 	// At this point, a very common situation is that A,B,C,D are four points on
 	// a line such that AB does not overlap CD. (For example, this happens when
 	// a line or curve is sampled finely, or when geometry is constructed by
@@ -197,29 +211,36 @@ func (e *EdgeCrosser) crossingSign(d Point, bda Direction) Crossing {
 	// opposite sides of the plane perpendicular to one of these tangents. This
 	// is moderately expensive but still much cheaper than expensiveSign.
 
+	if !e.haveTangents {
+		norm := e.a.PointCross(e.b)
+		e.aTangent = Point{e.a.Cross(norm.Vector)}
+		e.bTangent = Point{norm.Cross(e.b.Vector)}
+		e.haveTangents = true
+	}
+
 	// The error in RobustCrossProd is insignificant. The maximum error in
 	// the call to CrossProd (i.e., the maximum norm of the error vector) is
 	// (0.5 + 1/sqrt(3)) * machineEpsilon64. The maximum error in each call to
 	// DotProd below is machineEpsilon64. (There is also a small relative error
 	// term that is insignificant because we are comparing the result against a
 	// constant that is very close to zero.)
-	maxError := (1.5 + 1/math.Sqrt(3)) * machineEpsilon64
+	const maxError = (1.5 + 1/sqrt3) * machineEpsilon64
 	if (e.c.Dot(e.aTangent.Vector) > maxError && d.Dot(e.aTangent.Vector) > maxError) || (e.c.Dot(e.bTangent.Vector) > maxError && d.Dot(e.bTangent.Vector) > maxError) {
-		return DoNotCross
+		return DoNotCross, bda
 	}
 
 	// Otherwise, eliminate the cases where two vertices from different edges are
 	// equal. (These cases could be handled in the code below, but we would rather
 	// avoid calling ExpensiveSign if possible.)
 	if e.a == e.c || e.a == d || e.b == e.c || e.b == d {
-		return MaybeCross
+		return MaybeCross, bda
 	}
 
 	// Eliminate the cases where an input edge is degenerate. (Note that in
 	// most cases, if CD is degenerate then this method is not even called
 	// because acb and bda have different signs.)
 	if e.a == e.b || e.c == d {
-		return DoNotCross
+		return DoNotCross, bda
 	}
 
 	// Otherwise it's time to break out the big guns.
@@ -231,16 +252,23 @@ func (e *EdgeCrosser) crossingSign(d Point, bda Direction) Crossing {
 	}
 
 	if bda != e.acb {
-		return DoNotCross
+		return DoNotCross, bda
 	}
 
-	cbd := -RobustSign(e.c, d, e.b)
+	cXd := e.c.Cross(d.Vector)
+	cbd := -triageSignWithCrossProd(cXd, e.b)
+	if cbd == Indeterminate {
+		cbd = -expensiveSign(e.c, d, e.b)
+	}
 	if cbd != e.acb {
-		return DoNotCross
+		return DoNotCross, bda
 	}
-	dac := RobustSign(e.c, d, e.a)
+	dac := triageSignWithCrossProd(cXd, e.a)
+	if dac == Indeterminate {
+		dac = expensiveSign(e.c, d, e.a)
+	}
 	if dac != e.acb {
-		return DoNotCross
+		return DoNotCross, bda
 	}
-	return Cross
+	return Cross, bda
 }
