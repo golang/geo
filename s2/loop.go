@@ -1291,6 +1291,10 @@ func (l *Loop) Decode(r io.Reader) error {
 }
 
 func (l *Loop) decode(d *decoder) {
+	l.decodeWithMaxVertices(d, maxEncodedVertices)
+}
+
+func (l *Loop) decodeWithMaxVertices(d *decoder, maxVertices uint64) {
 	version := int8(d.readUint8())
 	if d.err != nil {
 		return
@@ -1306,8 +1310,8 @@ func (l *Loop) decode(d *decoder) {
 	if d.err != nil {
 		return
 	}
-	if nvertices > maxEncodedVertices {
-		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
+	if uint64(nvertices) > maxVertices {
+		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxVertices)
 		return
 	}
 	vertices := decodePointsLossless(d, int(nvertices))
@@ -1397,6 +1401,10 @@ func (l *Loop) compressedEncodingProperties() uint64 {
 }
 
 func (l *Loop) decodeCompressed(d *decoder, snapLevel int) {
+	l.decodeCompressedWithMaxVertices(d, snapLevel, maxEncodedVertices)
+}
+
+func (l *Loop) decodeCompressedWithMaxVertices(d *decoder, snapLevel int, maxVertices uint64) {
 	nvertices := d.readUvarint()
 	if d.err != nil {
 		return
@@ -1407,8 +1415,8 @@ func (l *Loop) decodeCompressed(d *decoder, snapLevel int) {
 		d.err = errors.New("compressed loop must have at least one vertex")
 		return
 	}
-	if nvertices > maxEncodedVertices {
-		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxEncodedVertices)
+	if nvertices > maxVertices {
+		d.err = fmt.Errorf("too many vertices (%d; max is %d)", nvertices, maxVertices)
 		return
 	}
 	vertices := decodePointsCompressed(d, snapLevel, int(nvertices))

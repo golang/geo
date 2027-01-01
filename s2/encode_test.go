@@ -370,3 +370,419 @@ func BenchmarkRectDecode(b *testing.B) {
 		}
 	}
 }
+
+func encodeRawLosslessPolygon(t *testing.T, hasHoles bool, loops []*Loop, bound Rect) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	e.writeInt8(encodingVersion)
+	e.writeBool(true)
+	e.writeBool(hasHoles)
+	e.writeUint32(uint32(len(loops)))
+	for _, l := range loops {
+		l.encode(e)
+	}
+	bound.encode(e)
+	if e.err != nil {
+		t.Fatalf("encodeRawLosslessPolygon failed: %v", e.err)
+	}
+	return buf.Bytes()
+}
+
+func encodeRawCompressedPolygon(t *testing.T, snapLevel int, loops []*Loop) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	e := &encoder{w: &buf}
+	e.writeUint8(uint8(encodingPolygonCompressedVersion))
+	e.writeUint8(uint8(snapLevel))
+	e.writeUvarint(uint64(len(loops)))
+	for _, l := range loops {
+		l.encodeCompressed(e, snapLevel, l.xyzFaceSiTiVertices())
+	}
+	if e.err != nil {
+		t.Fatalf("encodeRawCompressedPolygon failed: %v", e.err)
+	}
+	return buf.Bytes()
+}
+
+func makeLoopsWithDepths(depths []int) ([]*Loop, Rect) {
+	loops := make([]*Loop, len(depths))
+	bound := EmptyRect()
+	for i, depth := range depths {
+		// Distinct small triangles with assigned preorder depths.
+		lat := float64(i * 5)
+		pts := []Point{
+			PointFromLatLng(LatLngFromDegrees(lat, 0)),
+			PointFromLatLng(LatLngFromDegrees(lat, 1)),
+			PointFromLatLng(LatLngFromDegrees(lat+1, 1)),
+		}
+		l := LoopFromPoints(pts)
+		l.depth = depth
+		loops[i] = l
+		bound = bound.Union(l.RectBound())
+	}
+	return loops, bound
+}
+
+func TestLoopDecodeMaxVertices(t *testing.T) {
+	loopA := LoopFromPoints(parsePoints("0:0, 0:2, 2:2"))
+
+	var losslessBuf bytes.Buffer
+	if err := loopA.Encode(&losslessBuf); err != nil {
+		t.Fatalf("loopA.Encode failed: %v", err)
+	}
+
+	var compressedBuf bytes.Buffer
+	ce := &encoder{w: &compressedBuf}
+	loopA.encodeCompressed(ce, 10, loopA.xyzFaceSiTiVertices())
+	if ce.err != nil {
+		t.Fatalf("loopA.encodeCompressed failed: %v", ce.err)
+	}
+
+	tests := []struct {
+		name        string
+		compressed  bool
+		wire        []byte
+		maxVertices uint64
+		wantErr     bool
+	}{
+		{name: "lossless_over_budget", wire: losslessBuf.Bytes(), maxVertices: 2, wantErr: true},
+		{name: "lossless_exact_budget", wire: losslessBuf.Bytes(), maxVertices: 3, wantErr: false},
+		{name: "compressed_over_budget", compressed: true, wire: compressedBuf.Bytes(), maxVertices: 2, wantErr: true},
+		{name: "compressed_exact_budget", compressed: true, wire: compressedBuf.Bytes(), maxVertices: 3, wantErr: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &decoder{r: bytes.NewReader(tc.wire)}
+			var got Loop
+			if tc.compressed {
+				got.decodeCompressedWithMaxVertices(d, 10, tc.maxVertices)
+			} else {
+				got.decodeWithMaxVertices(d, tc.maxVertices)
+			}
+			if (d.err != nil) != tc.wantErr {
+				t.Fatalf("Loop decode(maxVertices=%d) err = %v, wantErr %v", tc.maxVertices, d.err, tc.wantErr)
+			}
+			if !tc.wantErr && got.NumVertices() != 3 {
+				t.Errorf("Loop decode(maxVertices=%d).NumVertices() = %d, want 3", tc.maxVertices, got.NumVertices())
+			}
+		})
+	}
+}
+
+func TestPolygonDecodeCumulativeVertexBudget(t *testing.T) {
+	loopA := LoopFromPoints(parsePoints("0:0, 0:2, 2:2"))
+	loopB := LoopFromPoints(parsePoints("10:10, 10:12, 12:12"))
+	bound := loopA.RectBound().Union(loopB.RectBound())
+
+	losslessTwoLoops := encodeRawLosslessPolygon(t, false, []*Loop{loopA, loopB}, bound)
+	losslessZeroVertex := encodeRawLosslessPolygon(t, false, []*Loop{loopA, {}}, loopA.RectBound())
+	losslessEmptyAndValid := encodeRawLosslessPolygon(t, false, []*Loop{EmptyLoop(), loopA}, loopA.RectBound())
+	compressedTwoLoops := encodeRawCompressedPolygon(t, 10, []*Loop{loopA, loopB})
+	compressedEmptyAndValid := encodeRawCompressedPolygon(t, 10, []*Loop{EmptyLoop(), loopA})
+
+	tests := []struct {
+		name         string
+		compressed   bool
+		wire         []byte
+		maxVertices  uint64
+		wantErr      bool
+		wantLoops    int
+		wantVertices int
+	}{
+		{
+			name:        "lossless_multi_loop_over_budget",
+			wire:        losslessTwoLoops,
+			maxVertices: 5,
+			wantErr:     true,
+		},
+		{
+			name:         "lossless_multi_loop_exact_budget",
+			wire:         losslessTwoLoops,
+			maxVertices:  6,
+			wantLoops:    2,
+			wantVertices: 6,
+		},
+		{
+			name:         "lossless_zero_vertex_loop_at_zero_remaining_budget",
+			wire:         losslessZeroVertex,
+			maxVertices:  3,
+			wantLoops:    1,
+			wantVertices: 3,
+		},
+		{
+			name:        "lossless_stripped_empty_loop_over_budget",
+			wire:        losslessEmptyAndValid,
+			maxVertices: 3,
+			wantErr:     true,
+		},
+		{
+			name:         "lossless_stripped_empty_loop_exact_budget",
+			wire:         losslessEmptyAndValid,
+			maxVertices:  4,
+			wantLoops:    1,
+			wantVertices: 3,
+		},
+		{
+			name:        "compressed_multi_loop_over_budget",
+			compressed:  true,
+			wire:        compressedTwoLoops,
+			maxVertices: 5,
+			wantErr:     true,
+		},
+		{
+			name:         "compressed_multi_loop_exact_budget",
+			compressed:   true,
+			wire:         compressedTwoLoops,
+			maxVertices:  6,
+			wantLoops:    2,
+			wantVertices: 6,
+		},
+		{
+			name:        "compressed_stripped_empty_loop_over_budget",
+			compressed:  true,
+			wire:        compressedEmptyAndValid,
+			maxVertices: 3,
+			wantErr:     true,
+		},
+		{
+			name:         "compressed_stripped_empty_loop_exact_budget",
+			compressed:   true,
+			wire:         compressedEmptyAndValid,
+			maxVertices:  4,
+			wantLoops:    1,
+			wantVertices: 3,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &decoder{r: bytes.NewReader(tc.wire[1:])}
+			var got Polygon
+			if tc.compressed {
+				got.decodeCompressedWithMaxVertices(d, tc.maxVertices)
+			} else {
+				got.decodeWithMaxVertices(d, tc.maxVertices)
+			}
+			if tc.wantErr {
+				if d.err == nil {
+					t.Errorf("decode(maxVertices=%d) err = nil, want non-nil", tc.maxVertices)
+				}
+				return
+			}
+			if d.err != nil {
+				t.Fatalf("decode(maxVertices=%d) err = %v, want nil", tc.maxVertices, d.err)
+			}
+			if got.NumLoops() != tc.wantLoops || got.numVertices != tc.wantVertices {
+				t.Errorf("decode(maxVertices=%d) = (%d loops, %d vertices), want (%d, %d)",
+					tc.maxVertices, got.NumLoops(), got.numVertices, tc.wantLoops, tc.wantVertices)
+			}
+		})
+	}
+}
+
+func TestPolygonDecodePreorderDepthValid(t *testing.T) {
+	tests := []struct {
+		name   string
+		depths []int
+	}{
+		{name: "nested_and_siblings_0_1_2_0_1", depths: []int{0, 1, 2, 0, 1}},
+		{name: "sibling_holes_0_1_1", depths: []int{0, 1, 1}},
+	}
+
+	for _, tc := range tests {
+		loops, bound := makeLoopsWithDepths(tc.depths)
+		formats := []struct {
+			name string
+			wire []byte
+		}{
+			{name: "lossless", wire: encodeRawLosslessPolygon(t, false, loops, bound)},
+			{name: "compressed", wire: encodeRawCompressedPolygon(t, 10, loops)},
+		}
+		for _, f := range formats {
+			t.Run(f.name+"_"+tc.name, func(t *testing.T) {
+				var got Polygon
+				if err := got.Decode(bytes.NewReader(f.wire)); err != nil {
+					t.Fatalf("Polygon.Decode(%s depths=%v) err = %v, want nil", f.name, tc.depths, err)
+				}
+				if got.NumLoops() != len(tc.depths) {
+					t.Fatalf("Polygon.Decode(%s depths=%v).NumLoops() = %d, want %d", f.name, tc.depths, got.NumLoops(), len(tc.depths))
+				}
+				for i, wantDepth := range tc.depths {
+					if gotDepth := got.Loop(i).depth; gotDepth != wantDepth {
+						t.Errorf("Polygon.Decode(%s depths=%v).Loop(%d).depth = %d, want %d", f.name, tc.depths, i, gotDepth, wantDepth)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPolygonDecodePreorderDepthInvalid(t *testing.T) {
+	tests := []struct {
+		name   string
+		depths []int
+	}{
+		{name: "first_loop_depth_2", depths: []int{2}},
+		{name: "first_loop_depth_1", depths: []int{1}},
+		{name: "jump_0_to_2", depths: []int{0, 2}},
+	}
+
+	for _, tc := range tests {
+		loops, bound := makeLoopsWithDepths(tc.depths)
+		formats := []struct {
+			name string
+			wire []byte
+		}{
+			{name: "lossless", wire: encodeRawLosslessPolygon(t, false, loops, bound)},
+			{name: "compressed", wire: encodeRawCompressedPolygon(t, 10, loops)},
+		}
+		for _, f := range formats {
+			t.Run(f.name+"_"+tc.name, func(t *testing.T) {
+				var got Polygon
+				if err := got.Decode(bytes.NewReader(f.wire)); err == nil {
+					t.Errorf("Polygon.Decode(%s depths=%v) err = nil, want non-nil", f.name, tc.depths)
+				}
+			})
+		}
+	}
+}
+
+func TestPolygonDecodePreorderDepthAfterStrippedLoop(t *testing.T) {
+	holeOnly := LoopFromPoints(parsePoints("0:0, 0:1, 1:1"))
+	holeOnly.depth = 1
+
+	tests := []struct {
+		name string
+		wire []byte
+	}{
+		{
+			name: "lossless_zero_vertex_loop_before_depth_1",
+			wire: encodeRawLosslessPolygon(t, false, []*Loop{{}, holeOnly}, holeOnly.RectBound()),
+		},
+		{
+			name: "compressed_empty_loop_before_depth_1",
+			wire: encodeRawCompressedPolygon(t, 10, []*Loop{EmptyLoop(), holeOnly}),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got Polygon
+			if err := got.Decode(bytes.NewReader(tc.wire)); err == nil {
+				t.Errorf("Polygon.Decode(%s) err = nil, want non-nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestPolygonDecodeStripsEmptyLoops(t *testing.T) {
+	validLoop := LoopFromPoints(parsePoints("0:0, 0:2, 2:2"))
+
+	tests := []struct {
+		name      string
+		wire      []byte
+		wantLoops int
+	}{
+		{
+			name:      "lossless_only_zero_vertex_loop",
+			wire:      encodeRawLosslessPolygon(t, false, []*Loop{{}}, EmptyRect()),
+			wantLoops: 0,
+		},
+		{
+			name:      "lossless_zero_vertex_loop_followed_by_valid_loop",
+			wire:      encodeRawLosslessPolygon(t, false, []*Loop{{}, validLoop}, validLoop.RectBound()),
+			wantLoops: 1,
+		},
+		{
+			name:      "lossless_empty_sentinel_followed_by_valid_loop",
+			wire:      encodeRawLosslessPolygon(t, false, []*Loop{EmptyLoop(), validLoop}, validLoop.RectBound()),
+			wantLoops: 1,
+		},
+		{
+			name:      "compressed_empty_sentinel_followed_by_valid_loop",
+			wire:      encodeRawCompressedPolygon(t, 10, []*Loop{EmptyLoop(), validLoop}),
+			wantLoops: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got Polygon
+			if err := got.Decode(bytes.NewReader(tc.wire)); err != nil {
+				t.Fatalf("Polygon.Decode(%s) err = %v, want nil", tc.name, err)
+			}
+			if gotLoops := got.NumLoops(); gotLoops != tc.wantLoops {
+				t.Errorf("Polygon.Decode(%s).NumLoops() = %d, want %d", tc.name, gotLoops, tc.wantLoops)
+			}
+		})
+	}
+}
+
+func TestPolygonDecodeRetainsFullPolygon(t *testing.T) {
+	full := FullPolygon()
+	var losslessBuf bytes.Buffer
+	e := &encoder{w: &losslessBuf}
+	full.encodeLossless(e)
+	if e.err != nil {
+		t.Fatalf("FullPolygon().encodeLossless failed: %v", e.err)
+	}
+	compressedWire := encodeRawCompressedPolygon(t, 10, full.loops)
+
+	tests := []struct {
+		name string
+		wire []byte
+	}{
+		{name: "lossless", wire: losslessBuf.Bytes()},
+		{name: "compressed", wire: compressedWire},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got Polygon
+			if err := got.Decode(bytes.NewReader(tc.wire)); err != nil {
+				t.Fatalf("Polygon.Decode(FullPolygon %s) err = %v, want nil", tc.name, err)
+			}
+			if !got.IsFull() {
+				t.Errorf("Polygon.Decode(FullPolygon %s).IsFull() = false, want true", tc.name)
+			}
+		})
+	}
+}
+
+func TestPolygonDecodeRecomputesHasHoles(t *testing.T) {
+	tests := []struct {
+		name         string
+		polySpec     string
+		wireHasHoles bool
+		wantHasHoles bool
+	}{
+		{
+			name:         "forged_false_with_hole",
+			polySpec:     "0:0, 0:10, 10:10, 10:0; 2:2, 2:8, 8:8, 8:2",
+			wireHasHoles: false,
+			wantHasHoles: true,
+		},
+		{
+			name:         "forged_true_without_hole",
+			polySpec:     "0:0, 0:10, 10:10, 10:0",
+			wireHasHoles: true,
+			wantHasHoles: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			poly := makePolygon(tc.polySpec, false)
+			wire := encodeRawLosslessPolygon(t, tc.wireHasHoles, poly.loops, poly.bound)
+			var got Polygon
+			if err := got.Decode(bytes.NewReader(wire)); err != nil {
+				t.Fatalf("Polygon.Decode(%s) err = %v, want nil", tc.name, err)
+			}
+			if got.hasHoles != tc.wantHasHoles {
+				t.Errorf("Polygon.Decode(%s).hasHoles = %v, want %v", tc.name, got.hasHoles, tc.wantHasHoles)
+			}
+		})
+	}
+}
