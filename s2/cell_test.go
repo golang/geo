@@ -904,6 +904,34 @@ func TestCellDecodeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestCellVertexBitExactAndModulo(t *testing.T) {
+	levels := []int{0, 1, 5, 15, MaxLevel}
+	for face := range NumFaces {
+		for _, level := range levels {
+			id := CellIDFromFacePosLevel(face, 0x123456789abcdef0&((1<<PosBits)-1), level)
+			cell := CellFromCellID(id)
+			for k := range 4 {
+				got := cell.Vertex(k)
+				want := Point{cell.VertexRaw(k).Normalize()}
+				if got != want {
+					t.Errorf("face=%d level=%d Cell.Vertex(%d) = %v, want %v", face, level, k, got, want)
+				}
+			}
+			for _, k := range []int{-4, -3, -2, -1, 4, 5, 6, 7} {
+				wantIdx := k & 3
+				if got, want := cell.VertexRaw(k), cell.VertexRaw(wantIdx); got != want {
+					t.Errorf("face=%d level=%d Cell.VertexRaw(%d) = %v, want VertexRaw(%d) = %v",
+						face, level, k, got, wantIdx, want)
+				}
+				if got, want := cell.Vertex(k), cell.Vertex(wantIdx); got != want {
+					t.Errorf("face=%d level=%d Cell.Vertex(%d) = %v, want Vertex(%d) = %v",
+						face, level, k, got, wantIdx, want)
+				}
+			}
+		}
+	}
+}
+
 // TODO(rsned): Differences from C++.
 // CellVsLoopRectBound
 // RectBoundIsLargeEnough
