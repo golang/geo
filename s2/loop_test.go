@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand"
 	"reflect"
 	"testing"
 
@@ -2239,6 +2240,263 @@ func BenchmarkLoopContainsPoint(b *testing.B) {
 				}
 			})
 	}
+}
+
+func BenchmarkLoopFromPoints(b *testing.B) {
+	for _, n := range []int{16, 64, 256, 1024, 4096} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			pts := regularPoints(PointFromCoords(1, 0, 0), kmToAngle(defaultRadiusKm), n)
+			b.ReportAllocs()
+			for b.Loop() {
+				LoopFromPoints(pts)
+			}
+		})
+	}
+}
+
+func BenchmarkLoopValidate(b *testing.B) {
+	for _, n := range []int{16, 64, 256, 1024, 4096} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			loop := RegularLoop(PointFromCoords(1, 0, 0), kmToAngle(defaultRadiusKm), n)
+			loop.index.Build()
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := loop.Validate(); err != nil {
+					b.Fatalf("Loop.Validate(vertices=%d) error = %v, want nil", n, err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkLoopArea(b *testing.B) {
+	for _, n := range []int{16, 64, 256, 1024, 4096} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			loop := RegularLoop(PointFromCoords(1, 0, 0), kmToAngle(defaultRadiusKm), n)
+			b.ReportAllocs()
+			for b.Loop() {
+				loop.Area()
+			}
+		})
+	}
+}
+
+func BenchmarkLoopConstructAndContains(b *testing.B) {
+	center := PointFromCoords(1, 0, 0)
+	radius := kmToAngle(defaultRadiusKm)
+	outside := PointFromLatLng(LatLngFromDegrees(0, 1.5*radius.Degrees()))
+	for _, n := range []int{16, 64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			pts := regularPoints(center, radius, n)
+			for _, tc := range []struct {
+				name string
+				q    Point
+			}{
+				{name: "true", q: center},
+				{name: "false", q: outside},
+			} {
+				b.Run("hit="+tc.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						l := LoopFromPoints(pts)
+						l.ContainsPoint(tc.q)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLoopDecodeAndContains(b *testing.B) {
+	center := PointFromCoords(1, 0, 0)
+	radius := kmToAngle(defaultRadiusKm)
+	outside := PointFromLatLng(LatLngFromDegrees(0, 1.5*radius.Degrees()))
+	for _, n := range []int{16, 64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			src := RegularLoop(center, radius, n)
+			var buf bytes.Buffer
+			if err := src.Encode(&buf); err != nil {
+				b.Fatalf("Loop.Encode(vertices=%d) error = %v, want nil", n, err)
+			}
+			encoded := append([]byte(nil), buf.Bytes()...)
+			for _, tc := range []struct {
+				name string
+				q    Point
+			}{
+				{name: "true", q: center},
+				{name: "false", q: outside},
+			} {
+				b.Run("hit="+tc.name, func(b *testing.B) {
+					r := bytes.NewReader(encoded)
+					var l Loop
+					b.ReportAllocs()
+					for b.Loop() {
+						r.Reset(encoded)
+						if err := l.Decode(r); err != nil {
+							b.Fatalf("Loop.Decode(vertices=%d, bytes=%d) error = %v, want nil", n, len(encoded), err)
+						}
+						l.ContainsPoint(tc.q)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLoopCompareBoundary(b *testing.B) {
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			for _, rel := range []string{"contains", "disjoint", "crosses"} {
+				b.Run("rel="+rel, func(b *testing.B) {
+					a, other := makeBenchmarkLoopPair(b, n, rel)
+					b.ReportAllocs()
+					for b.Loop() {
+						a.compareBoundary(other)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLoopContainsLoop(b *testing.B) {
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			for _, rel := range []string{"contains", "disjoint", "crosses"} {
+				b.Run("rel="+rel, func(b *testing.B) {
+					a, other := makeBenchmarkLoopPair(b, n, rel)
+					b.ReportAllocs()
+					for b.Loop() {
+						a.Contains(other)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLoopIntersectsLoop(b *testing.B) {
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			for _, rel := range []string{"contains", "disjoint", "crosses"} {
+				b.Run("rel="+rel, func(b *testing.B) {
+					a, other := makeBenchmarkLoopPair(b, n, rel)
+					b.ReportAllocs()
+					for b.Loop() {
+						a.Intersects(other)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLoopContainsCell(b *testing.B) {
+	const numCells = 256
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	radius := kmToAngle(defaultRadiusKm)
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			rng := rand.New(rand.NewSource(1))
+			loop := RegularLoop(center, radius, n)
+			loop.index.Build()
+			cells := make([]Cell, numCells)
+			for i := range cells {
+				pt := samplePointFromRect(loop.RectBound(), rng)
+				cells[i] = CellFromCellID(cellIDFromPoint(pt).Parent(12))
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				loop.ContainsCell(cells[i&(numCells-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkLoopContainsVsRadiusMeters(b *testing.B) {
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	const vertices = 256
+	for _, radiusMeters := range []float64{1, 8, 64, 1024, 65536} {
+		b.Run(fmt.Sprintf("radiusMeters=%.0f", radiusMeters), func(b *testing.B) {
+			r := kmToAngle(radiusMeters / 1000.0)
+			outer := RegularLoop(center, r, vertices)
+			inner := RegularLoop(center, 0.9*r, vertices)
+			outer.index.Build()
+			inner.index.Build()
+			b.ReportAllocs()
+			for b.Loop() {
+				outer.Contains(inner)
+			}
+		})
+	}
+}
+
+func BenchmarkLoopContainsVsEdgeGapMultiple(b *testing.B) {
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	const vertices = 256
+	r := kmToAngle(defaultRadiusKm)
+	edgeLen := 2 * math.Pi * r / vertices
+	for _, gap := range []int{0, 1, 8, 32} {
+		b.Run(fmt.Sprintf("gap=%d", gap), func(b *testing.B) {
+			outer := RegularLoop(center, r, vertices)
+			innerR := r - s1.Angle(gap)*edgeLen
+			inner := RegularLoop(center, innerR, vertices)
+			outer.index.Build()
+			inner.index.Build()
+			b.ReportAllocs()
+			for b.Loop() {
+				outer.Contains(inner)
+			}
+		})
+	}
+}
+
+func BenchmarkLoopIntersectsVsLogRadiusRatio(b *testing.B) {
+	const vertices = 256
+	baseR := kmToAngle(defaultRadiusKm)
+	centerA := PointFromLatLng(LatLngFromDegrees(0, 0))
+	for _, logRatio := range []int{-10, -5, 0, 5, 8} {
+		b.Run(fmt.Sprintf("logRatio=%d", logRatio), func(b *testing.B) {
+			rB := s1.Angle(math.Ldexp(float64(baseR), logRatio))
+			sep := max(baseR, rB)
+			centerB := PointFromLatLng(LatLngFromDegrees(0, sep.Degrees()))
+			a := RegularLoop(centerA, baseR, vertices)
+			other := RegularLoop(centerB, rB, vertices)
+			a.index.Build()
+			other.index.Build()
+			b.ReportAllocs()
+			for b.Loop() {
+				a.Intersects(other)
+			}
+		})
+	}
+}
+
+func makeBenchmarkLoopPair(b *testing.B, n int, rel string) (*Loop, *Loop) {
+	b.Helper()
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	radius := kmToAngle(defaultRadiusKm)
+	a := RegularLoop(center, radius, n)
+	var other *Loop
+	switch rel {
+	case "contains":
+		other = RegularLoop(center, 0.5*radius, n)
+	case "disjoint":
+		// Shift along the equator by 2.2 * radius so the loops are disjoint
+		// while their bounding rects stay close along latitude.
+		otherCenter := PointFromLatLng(LatLngFromDegrees(0, 2.2*radius.Degrees()))
+		other = RegularLoop(otherCenter, radius, n)
+	case "crosses":
+		otherCenter := PointFromLatLng(LatLngFromDegrees(0, radius.Degrees()))
+		other = RegularLoop(otherCenter, radius, n)
+	default:
+		b.Fatalf("makeBenchmarkLoopPair(n=%d, rel=%q): unknown relation", n, rel)
+	}
+	a.index.Build()
+	other.index.Build()
+	return a, other
 }
 
 // TODO(rsned): Differences from C++

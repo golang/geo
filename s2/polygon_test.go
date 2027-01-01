@@ -17,6 +17,7 @@ package s2
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/rand"
@@ -1572,4 +1573,419 @@ func FuzzDecodePolygon(f *testing.F) {
 		}
 		// TODO: Test more methods on Polygon.
 	})
+}
+
+func BenchmarkPolygonFromLoops(b *testing.B) {
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	radius := kmToAngle(10.0)
+
+	b.Run("shape=singleLoop", func(b *testing.B) {
+		for _, n := range []int{16, 64, 256, 1024} {
+			b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+				loops := []*Loop{RegularLoop(center, radius, n)}
+				b.ReportAllocs()
+				for b.Loop() {
+					PolygonFromLoops(loops)
+				}
+			})
+		}
+	})
+
+	b.Run("shape=grid4", func(b *testing.B) {
+		for _, n := range []int{16, 64, 256, 1024} {
+			b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+				// Two disjoint shells each containing a nested hole so loop
+				// nesting and hole depth assignment are exercised.
+				perLoop := max(4, n/4)
+				step := 3 * radius.Degrees()
+				c0 := PointFromLatLng(LatLngFromDegrees(0, 0))
+				c1 := PointFromLatLng(LatLngFromDegrees(0, step))
+				loops := []*Loop{
+					RegularLoop(c0, radius, perLoop),
+					RegularLoop(c0, 0.5*radius, perLoop),
+					RegularLoop(c1, radius, perLoop),
+					RegularLoop(c1, 0.5*radius, perLoop),
+				}
+				p := PolygonFromLoops(loops)
+				if err := p.Validate(); err != nil || !p.hasHoles {
+					b.Fatalf("BenchmarkPolygonFromLoops/shape=grid4(vertices=%d): Validate()=%v hasHoles=%v, want nil and true", n, err, p.hasHoles)
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					PolygonFromLoops(loops)
+				}
+			})
+		}
+	})
+}
+
+func BenchmarkPolygonValidate(b *testing.B) {
+	for _, shape := range []string{"singleLoop", "concentric4", "fractal"} {
+		b.Run("shape="+shape, func(b *testing.B) {
+			for _, n := range []int{64, 256, 1024} {
+				b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+					rng := rand.New(rand.NewSource(1))
+					p := makeBenchmarkPolygon(b, shape, n, rng)
+					buildPolygonLoopIndexes(p)
+					b.ReportAllocs()
+					for b.Loop() {
+						if err := p.Validate(); err != nil {
+							b.Fatalf("Polygon.Validate(shape=%s, vertices=%d) error = %v, want nil", shape, n, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonContainsPoint(b *testing.B) {
+	const numQueries = 256
+	for _, shape := range []string{"singleLoop", "concentric4", "fractal"} {
+		b.Run("shape="+shape, func(b *testing.B) {
+			for _, n := range []int{64, 256, 1024, 4096} {
+				b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+					rng := rand.New(rand.NewSource(1))
+					p := makeBenchmarkPolygon(b, shape, n, rng)
+					buildPolygonLoopIndexes(p)
+					pts := make([]Point, numQueries)
+					for i := range pts {
+						pts[i] = samplePointFromRect(p.RectBound(), rng)
+					}
+					b.ReportAllocs()
+					i := 0
+					for b.Loop() {
+						p.ContainsPoint(pts[i&(numQueries-1)])
+						i++
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonContainsPolygon(b *testing.B) {
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			for _, rel := range []string{"contains", "disjoint", "crosses"} {
+				b.Run("rel="+rel, func(b *testing.B) {
+					a, other := makeBenchmarkPolygonPair(b, n, rel)
+					b.ReportAllocs()
+					for b.Loop() {
+						a.Contains(other)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonIntersectsPolygon(b *testing.B) {
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			for _, rel := range []string{"contains", "disjoint", "crosses"} {
+				b.Run("rel="+rel, func(b *testing.B) {
+					a, other := makeBenchmarkPolygonPair(b, n, rel)
+					b.ReportAllocs()
+					for b.Loop() {
+						a.Intersects(other)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonShapeEdge(b *testing.B) {
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	for _, numLoops := range []int{1, 16, 64} {
+		b.Run(fmt.Sprintf("loops=%d", numLoops), func(b *testing.B) {
+			for _, vertsPerLoop := range []int{64, 256} {
+				b.Run(fmt.Sprintf("vertices=%d", vertsPerLoop), func(b *testing.B) {
+					p := concentricLoopsPolygon(center, numLoops, vertsPerLoop)
+					if err := p.Validate(); err != nil {
+						b.Fatalf("BenchmarkPolygonShapeEdge(loops=%d, vertices=%d): Validate() error = %v, want nil", numLoops, vertsPerLoop, err)
+					}
+					buildPolygonLoopIndexes(p)
+					numEdges := p.NumEdges()
+					b.ReportAllocs()
+					i := 0
+					for b.Loop() {
+						p.Edge(i)
+						i++
+						if i == numEdges {
+							i = 0
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonCovering(b *testing.B) {
+	rc := &RegionCoverer{MinLevel: 0, MaxLevel: 30, LevelMod: 1, MaxCells: 8}
+	for _, shape := range []string{"singleLoop", "fractal"} {
+		b.Run("shape="+shape, func(b *testing.B) {
+			for _, n := range []int{64, 256, 1024} {
+				b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+					rng := rand.New(rand.NewSource(1))
+					p := makeBenchmarkPolygon(b, shape, n, rng)
+					buildPolygonLoopIndexes(p)
+					b.ReportAllocs()
+					for b.Loop() {
+						rc.Covering(p)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonAnnulusCovering(b *testing.B) {
+	rc := &RegionCoverer{MinLevel: 0, MaxLevel: 30, LevelMod: 1, MaxCells: 8}
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	outerR := kmToAngle(10.0)
+	innerR := kmToAngle(8.0)
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			outer := RegularLoop(center, outerR, n)
+			inner := RegularLoop(center, innerR, n)
+			p := PolygonFromLoops([]*Loop{outer, inner})
+			if err := p.Validate(); err != nil {
+				b.Fatalf("BenchmarkPolygonAnnulusCovering(vertices=%d): Validate() error = %v, want nil", n, err)
+			}
+			buildPolygonLoopIndexes(p)
+			b.ReportAllocs()
+			for b.Loop() {
+				rc.Covering(p)
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonDisjoint(b *testing.B) {
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	radius := kmToAngle(10.0)
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+			// Easy disjoint: far apart, rejected by RectBound.
+			outerEasy := PolygonFromLoops([]*Loop{RegularLoop(center, radius, n)})
+			otherEasy := PolygonFromLoops([]*Loop{RegularLoop(PointFromLatLng(LatLngFromDegrees(0, 5*radius.Degrees())), radius, n)})
+			if err := outerEasy.Validate(); err != nil {
+				b.Fatalf("BenchmarkPolygonDisjoint(easy, vertices=%d): outerEasy.Validate() = %v, want nil", n, err)
+			}
+			if err := otherEasy.Validate(); err != nil {
+				b.Fatalf("BenchmarkPolygonDisjoint(easy, vertices=%d): otherEasy.Validate() = %v, want nil", n, err)
+			}
+			buildPolygonLoopIndexes(outerEasy)
+			buildPolygonLoopIndexes(otherEasy)
+
+			// Hard disjoint: B sits strictly inside a hole of A so RectBounds overlap completely.
+			shell := RegularLoop(center, radius, n)
+			hole := RegularLoop(center, 0.7*radius, n)
+			outerHard := PolygonFromLoops([]*Loop{shell, hole})
+			otherHard := PolygonFromLoops([]*Loop{RegularLoop(center, 0.4*radius, n)})
+			if err := outerHard.Validate(); err != nil {
+				b.Fatalf("BenchmarkPolygonDisjoint(hard, vertices=%d): outerHard.Validate() = %v, want nil", n, err)
+			}
+			if err := otherHard.Validate(); err != nil {
+				b.Fatalf("BenchmarkPolygonDisjoint(hard, vertices=%d): otherHard.Validate() = %v, want nil", n, err)
+			}
+			buildPolygonLoopIndexes(outerHard)
+			buildPolygonLoopIndexes(otherHard)
+			if outerHard.Intersects(otherHard) {
+				b.Fatalf("BenchmarkPolygonDisjoint(hard, vertices=%d): outerHard.Intersects(otherHard) = true, want false", n)
+			}
+
+			for _, tc := range []struct {
+				difficulty string
+				a, other   *Polygon
+			}{
+				{difficulty: "easy", a: outerEasy, other: otherEasy},
+				{difficulty: "hard", a: outerHard, other: otherHard},
+			} {
+				b.Run("case="+tc.difficulty, func(b *testing.B) {
+					b.Run("op=Contains", func(b *testing.B) {
+						b.ReportAllocs()
+						for b.Loop() {
+							tc.a.Contains(tc.other)
+						}
+					})
+					b.Run("op=Intersects", func(b *testing.B) {
+						b.ReportAllocs()
+						for b.Loop() {
+							tc.a.Intersects(tc.other)
+						}
+					})
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkPolygonSelfAndComplement(b *testing.B) {
+	for _, shape := range []string{"loopGrid", "nestedFractals"} {
+		b.Run("shape="+shape, func(b *testing.B) {
+			for _, n := range []int{64, 256} {
+				b.Run(fmt.Sprintf("vertices=%d", n), func(b *testing.B) {
+					rng := rand.New(rand.NewSource(1))
+					var p, complement *Polygon
+					if shape == "loopGrid" {
+						p = makeBenchmarkLoopGridPolygon(b, 3, max(8, n/9))
+						complement = makeBenchmarkLoopGridPolygon(b, 3, max(8, n/9))
+					} else {
+						p = makeBenchmarkNestedFractalsPolygon(b, n, rng)
+						var buf bytes.Buffer
+						if err := p.Encode(&buf); err != nil {
+							b.Fatalf("Polygon.Encode(shape=%s, vertices=%d) error = %v, want nil", shape, n, err)
+						}
+						complement = &Polygon{}
+						if err := complement.Decode(&buf); err != nil {
+							b.Fatalf("Polygon.Decode(shape=%s, vertices=%d) error = %v, want nil", shape, n, err)
+						}
+					}
+					complement.Invert()
+					buildPolygonLoopIndexes(p)
+					buildPolygonLoopIndexes(complement)
+
+					b.Run("op=ContainsSelf", func(b *testing.B) {
+						b.ReportAllocs()
+						for b.Loop() {
+							p.Contains(p)
+						}
+					})
+					b.Run("op=IntersectsSelf", func(b *testing.B) {
+						b.ReportAllocs()
+						for b.Loop() {
+							p.Intersects(p)
+						}
+					})
+					b.Run("op=IntersectsComplement", func(b *testing.B) {
+						b.ReportAllocs()
+						for b.Loop() {
+							p.Intersects(complement)
+						}
+					})
+				})
+			}
+		})
+	}
+}
+
+func buildPolygonLoopIndexes(p *Polygon) {
+	p.index.Build()
+	for _, l := range p.Loops() {
+		l.index.Build()
+	}
+}
+
+func makeBenchmarkPolygon(b *testing.B, shape string, vertices int, rng *rand.Rand) *Polygon {
+	b.Helper()
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	radius := kmToAngle(10.0)
+	var p *Polygon
+	switch shape {
+	case "singleLoop":
+		p = PolygonFromLoops([]*Loop{RegularLoop(center, radius, vertices)})
+	case "concentric4":
+		p = concentricLoopsPolygon(center, 4, max(4, vertices/4))
+	case "fractal":
+		f := newFractal()
+		f.setLevelForApproxMaxEdges(vertices)
+		f.minLevel = f.maxLevel
+		loop := f.makeLoop(randomFrameAtPoint(center, rng), radius)
+		p = PolygonFromLoops([]*Loop{loop})
+	default:
+		b.Fatalf("makeBenchmarkPolygon(shape=%q, vertices=%d): unknown shape", shape, vertices)
+	}
+	if err := p.Validate(); err != nil {
+		b.Fatalf("makeBenchmarkPolygon(shape=%q, vertices=%d): Validate() error = %v, want nil", shape, vertices, err)
+	}
+	return p
+}
+
+// makeBenchmarkPolygonPair builds two valid 2-loop annulus polygons (outer
+// shell plus inner hole) with the requested spatial relation so Polygon's
+// multi-loop relation engine is exercised rather than the 1-loop fast path.
+func makeBenchmarkPolygonPair(b *testing.B, n int, rel string) (*Polygon, *Polygon) {
+	b.Helper()
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	radius := kmToAngle(defaultRadiusKm)
+	perLoop := max(4, n/2)
+
+	a := PolygonFromLoops([]*Loop{
+		RegularLoop(center, radius, perLoop),
+		RegularLoop(center, 0.2*radius, perLoop),
+	})
+	var other *Polygon
+	switch rel {
+	case "contains":
+		// Annulus sitting strictly inside a's ring [0.2*r, r].
+		other = PolygonFromLoops([]*Loop{
+			RegularLoop(center, 0.8*radius, perLoop),
+			RegularLoop(center, 0.4*radius, perLoop),
+		})
+	case "disjoint":
+		otherCenter := PointFromLatLng(LatLngFromDegrees(0, 2.2*radius.Degrees()))
+		other = PolygonFromLoops([]*Loop{
+			RegularLoop(otherCenter, radius, perLoop),
+			RegularLoop(otherCenter, 0.2*radius, perLoop),
+		})
+	case "crosses":
+		otherCenter := PointFromLatLng(LatLngFromDegrees(0, radius.Degrees()))
+		other = PolygonFromLoops([]*Loop{
+			RegularLoop(otherCenter, radius, perLoop),
+			RegularLoop(otherCenter, 0.2*radius, perLoop),
+		})
+	default:
+		b.Fatalf("makeBenchmarkPolygonPair(n=%d, rel=%q): unknown relation", n, rel)
+	}
+	if err := a.Validate(); err != nil {
+		b.Fatalf("makeBenchmarkPolygonPair(n=%d, rel=%s): a.Validate() error = %v, want nil", n, rel, err)
+	}
+	if err := other.Validate(); err != nil {
+		b.Fatalf("makeBenchmarkPolygonPair(n=%d, rel=%s): other.Validate() error = %v, want nil", n, rel, err)
+	}
+	buildPolygonLoopIndexes(a)
+	buildPolygonLoopIndexes(other)
+	return a, other
+}
+
+func makeBenchmarkLoopGridPolygon(b *testing.B, gridDim, vertsPerLoop int) *Polygon {
+	b.Helper()
+	radius := kmToAngle(5.0)
+	step := 3 * radius.Degrees()
+	loops := make([]*Loop, 0, gridDim*gridDim)
+	for i := range gridDim {
+		for j := range gridDim {
+			c := PointFromLatLng(LatLngFromDegrees(float64(i)*step, float64(j)*step))
+			loops = append(loops, RegularLoop(c, radius, vertsPerLoop))
+		}
+	}
+	p := PolygonFromLoops(loops)
+	if err := p.Validate(); err != nil {
+		b.Fatalf("makeBenchmarkLoopGridPolygon(dim=%d, verts=%d): Validate() error = %v, want nil", gridDim, vertsPerLoop, err)
+	}
+	buildPolygonLoopIndexes(p)
+	return p
+}
+
+func makeBenchmarkNestedFractalsPolygon(b *testing.B, vertices int, rng *rand.Rand) *Polygon {
+	b.Helper()
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	f1 := newFractal()
+	f1.setLevelForApproxMaxEdges(vertices)
+	f1.minLevel = f1.maxLevel
+	outer := f1.makeLoop(randomFrameAtPoint(center, rng), kmToAngle(20.0))
+	f2 := newFractal()
+	f2.setLevelForApproxMaxEdges(vertices)
+	f2.minLevel = f2.maxLevel
+	inner := f2.makeLoop(randomFrameAtPoint(center, rng), kmToAngle(8.0))
+	p := PolygonFromLoops([]*Loop{outer, inner})
+	if err := p.Validate(); err != nil {
+		b.Fatalf("makeBenchmarkNestedFractalsPolygon(vertices=%d): Validate() error = %v, want nil", vertices, err)
+	}
+	buildPolygonLoopIndexes(p)
+	return p
 }

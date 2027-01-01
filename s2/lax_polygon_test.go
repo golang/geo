@@ -15,6 +15,8 @@
 package s2
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -361,4 +363,104 @@ func TestLaxPolygonChainPosition(t *testing.T) {
 // LaxPolygonCoderWorks
 // LaxPolygonChainIteratorWorks
 // LaxPolygonChainVertexIteratorWorks
-//
+
+func BenchmarkLaxPolygonFromPoints(b *testing.B) {
+	for _, numLoops := range []int{1, 16, 64} {
+		b.Run(fmt.Sprintf("loops=%d", numLoops), func(b *testing.B) {
+			for _, verts := range []int{64, 256} {
+				b.Run(fmt.Sprintf("vertices=%d", verts), func(b *testing.B) {
+					loops := makeBenchmarkLaxPolygonLoops(numLoops, verts)
+					b.ReportAllocs()
+					for b.Loop() {
+						LaxPolygonFromPoints(loops)
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLaxPolygonEdge(b *testing.B) {
+	for _, numLoops := range []int{1, 16, 64} {
+		b.Run(fmt.Sprintf("loops=%d", numLoops), func(b *testing.B) {
+			for _, verts := range []int{64, 256} {
+				b.Run(fmt.Sprintf("vertices=%d", verts), func(b *testing.B) {
+					shape := LaxPolygonFromPoints(makeBenchmarkLaxPolygonLoops(numLoops, verts))
+					numEdges := shape.NumEdges()
+					b.ReportAllocs()
+					i := 0
+					for b.Loop() {
+						shape.Edge(i)
+						i++
+						if i == numEdges {
+							i = 0
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLaxPolygonChainEdge(b *testing.B) {
+	for _, numLoops := range []int{1, 16, 64} {
+		b.Run(fmt.Sprintf("loops=%d", numLoops), func(b *testing.B) {
+			for _, verts := range []int{64, 256} {
+				b.Run(fmt.Sprintf("vertices=%d", verts), func(b *testing.B) {
+					shape := LaxPolygonFromPoints(makeBenchmarkLaxPolygonLoops(numLoops, verts))
+					b.ReportAllocs()
+					c, off := 0, 0
+					for b.Loop() {
+						shape.ChainEdge(c, off)
+						off++
+						if off == verts {
+							off = 0
+							c++
+							if c == numLoops {
+								c = 0
+							}
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkLaxPolygonChainPosition(b *testing.B) {
+	for _, numLoops := range []int{1, 16, 64} {
+		b.Run(fmt.Sprintf("loops=%d", numLoops), func(b *testing.B) {
+			for _, verts := range []int{64, 256} {
+				b.Run(fmt.Sprintf("vertices=%d", verts), func(b *testing.B) {
+					shape := LaxPolygonFromPoints(makeBenchmarkLaxPolygonLoops(numLoops, verts))
+					numEdges := shape.NumEdges()
+					b.ReportAllocs()
+					i := 0
+					for b.Loop() {
+						shape.ChainPosition(i)
+						i++
+						if i == numEdges {
+							i = 0
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func makeBenchmarkLaxPolygonLoops(numLoops, vertsPerLoop int) [][]Point {
+	center := PointFromLatLng(LatLngFromDegrees(0, 0))
+	loops := make([][]Point, numLoops)
+	for i := range numLoops {
+		radius := kmToAngle(float64(i+1) * 0.5)
+		pts := regularPoints(center, radius, vertsPerLoop)
+		// Alternate CCW/CW winding from the outermost loop inward so concentric
+		// shells and holes preserve interior-on-left orientation.
+		if (numLoops-1-i)%2 == 1 {
+			slices.Reverse(pts)
+		}
+		loops[i] = pts
+	}
+	return loops
+}
