@@ -217,6 +217,42 @@ func testCrossing(t *testing.T, msg string, a, b, c, d Point, robust Crossing, e
 	}
 }
 
+func TestEdgeCrosserInitResetsLazyTangents(t *testing.T) {
+	// First edge enters the slow path (crossing edges), populating lazy tangents.
+	a1, b1 := parsePoint("0:-1"), parsePoint("0:1")
+	c1, d1 := parsePoint("-1:0"), parsePoint("1:0")
+	crosser := NewChainEdgeCrosser(a1, b1, c1)
+	if got := crosser.ChainCrossingSign(d1); got != Cross {
+		t.Fatalf("NewChainEdgeCrosser(%v, %v, %v).ChainCrossingSign(%v) = %v, want %v", a1, b1, c1, d1, got, Cross)
+	}
+	if got := crosser.haveTangents; !got {
+		t.Fatalf("crosser.haveTangents after crossing (%v, %v, %v, %v) = %t, want true", a1, b1, c1, d1, got)
+	}
+
+	// Reinitializing in-place on a meridian great circle must clear haveTangents.
+	a2, b2 := parsePoint("0:90"), parsePoint("10:90")
+	c2, d2 := parsePoint("5:85"), parsePoint("5:95")
+	c3, d3 := parsePoint("20:90"), parsePoint("30:90")
+	crosser.init(a2, b2)
+	if got := crosser.haveTangents; got {
+		t.Errorf("crosser.haveTangents after init(%v, %v) = %t, want false", a2, b2, got)
+	}
+
+	// Disjoint collinear edge on the same meridian great circle (lng=90) must
+	// enter crossingSignInternal and compute fresh tangents to return DoNotCross.
+	if got := crosser.CrossingSign(c3, d3); got != DoNotCross {
+		t.Errorf("crosser.CrossingSign(%v, %v) for AB=(%v, %v) = %v, want %v", c3, d3, a2, b2, got, DoNotCross)
+	}
+	if got := crosser.haveTangents; !got {
+		t.Errorf("crosser.haveTangents after collinear (%v, %v) on AB=(%v, %v) = %t, want true", c3, d3, a2, b2, got)
+	}
+
+	// Crossing edge against the reinitialized meridian must still return Cross.
+	if got := crosser.CrossingSign(c2, d2); got != Cross {
+		t.Errorf("crosser.CrossingSign(%v, %v) for AB=(%v, %v) = %v, want %v", c2, d2, a2, b2, got, Cross)
+	}
+}
+
 // TODO(roberts): Differences from C++:
 // TestEdgeCrosserCollinearEdgesThatDontTouch
 // TestEdgeCrosserCoincidentZeroLengthEdgesThatDontTouch
