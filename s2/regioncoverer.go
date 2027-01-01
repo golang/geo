@@ -15,7 +15,6 @@
 package s2
 
 import (
-	"container/heap"
 	"sort"
 )
 
@@ -110,31 +109,49 @@ type candidate struct {
 
 type priorityQueue []*candidate
 
-func (pq priorityQueue) Len() int {
-	return len(pq)
+func (pq *priorityQueue) push(item *candidate) {
+	q := append(*pq, item)
+	i := len(q) - 1
+	for i > 0 {
+		parent := (i - 1) >> 1
+		if q[i].priority <= q[parent].priority {
+			break
+		}
+		q[i], q[parent] = q[parent], q[i]
+		i = parent
+	}
+	*pq = q
 }
 
-func (pq priorityQueue) Less(i, j int) bool {
-	// We want Pop to give us the highest, not lowest, priority so we use greater than here.
-	return pq[i].priority > pq[j].priority
+func (pq *priorityQueue) pop() *candidate {
+	q := *pq
+	n := len(q) - 1
+	top := q[0]
+	q[0] = q[n]
+	q[n] = nil
+	q = q[:n]
+	*pq = q
+	i := 0
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		best := left
+		if right := left + 1; right < n && q[right].priority > q[left].priority {
+			best = right
+		}
+		if q[best].priority <= q[i].priority {
+			break
+		}
+		q[i], q[best] = q[best], q[i]
+		i = best
+	}
+	return top
 }
 
-func (pq priorityQueue) Swap(i, j int) {
-	pq[i], pq[j] = pq[j], pq[i]
-}
-
-func (pq *priorityQueue) Push(x any) {
-	item := x.(*candidate)
-	*pq = append(*pq, item)
-}
-
-func (pq *priorityQueue) Pop() any {
-	item := (*pq)[len(*pq)-1]
-	*pq = (*pq)[:len(*pq)-1]
-	return item
-}
-
-func (pq *priorityQueue) Reset() {
+func (pq *priorityQueue) reset() {
+	clear(*pq)
 	*pq = (*pq)[:0]
 }
 
@@ -165,9 +182,11 @@ func (c *coverer) newCandidate(cell Cell) *candidate {
 func (c *coverer) expandChildren(cand *candidate, cell Cell, numLevels int) int {
 	numLevels--
 	var numTerminals int
-	last := cell.id.ChildEnd()
-	for ci := cell.id.ChildBegin(); ci != last; ci = ci.Next() {
-		childCell := CellFromCellID(ci)
+	children, ok := cell.Children()
+	if !ok {
+		return 0
+	}
+	for _, childCell := range children {
 		if numLevels > 0 {
 			if c.region.IntersectsCell(childCell) {
 				numTerminals += c.expandChildren(cand, childCell, numLevels)
@@ -224,7 +243,7 @@ func (c *coverer) addCandidate(cand *candidate) {
 		// Finally, among cells with equal numbers of children we prefer those
 		// with the smallest number of children that cannot be refined further.
 		cand.priority = -(((level<<maxChildrenShift)+cand.numChildren)<<maxChildrenShift + numTerminals)
-		heap.Push(&c.pq, cand)
+		c.pq.push(cand)
 	}
 }
 
@@ -295,8 +314,8 @@ func (c *coverer) coveringInternal(region Region) {
 	c.region = region
 
 	c.initialCandidates()
-	for c.pq.Len() > 0 && (!c.interiorCovering || len(c.result) < c.maxCells) {
-		cand := heap.Pop(&c.pq).(*candidate)
+	for len(c.pq) > 0 && (!c.interiorCovering || len(c.result) < c.maxCells) {
+		cand := c.pq.pop()
 
 		// For interior covering we keep subdividing no matter how many children
 		// candidate has. If we reach MaxCells before expanding all children,
@@ -306,7 +325,7 @@ func (c *coverer) coveringInternal(region Region) {
 		// candidate.numChildren == 1 case takes care of the situation when we
 		// already have more than MaxCells in result (minLevel is too high).
 		// Subdividing of the candidate with one child does no harm in this case.
-		if c.interiorCovering || int(cand.cell.level) < c.minLevel || cand.numChildren == 1 || len(c.result)+c.pq.Len()+cand.numChildren <= c.maxCells {
+		if c.interiorCovering || int(cand.cell.level) < c.minLevel || cand.numChildren == 1 || len(c.result)+len(c.pq)+cand.numChildren <= c.maxCells {
 			for _, child := range cand.children {
 				if !c.interiorCovering || len(c.result) < c.maxCells {
 					c.addCandidate(child)
@@ -318,19 +337,12 @@ func (c *coverer) coveringInternal(region Region) {
 		}
 	}
 
-	c.pq.Reset()
+	c.pq.reset()
 	c.region = nil
 
-	// Rather than just returning the raw list of cell ids, we construct a cell
-	// union and then denormalize it. This has the effect of replacing four
-	// child cells with their parent whenever this does not violate the covering
-	// parameters specified (min_level, level_mod, etc). This significantly
-	// reduces the number of cells returned in many cases, and it is cheap
-	// compared to computing the covering in the first place.
+	// Normalize once here so callers receive a canonical normalized CellUnion
+	// (Covering / InteriorCovering then denormalize once if needed).
 	c.result.Normalize()
-	if c.minLevel > 0 || c.levelMod > 1 {
-		c.result.Denormalize(c.minLevel, c.levelMod)
-	}
 }
 
 // newCoverer returns an instance of coverer.
@@ -345,16 +357,23 @@ func (rc *RegionCoverer) newCoverer() *coverer {
 
 // Covering returns a CellUnion that covers the given region and satisfies the various restrictions.
 func (rc *RegionCoverer) Covering(region Region) CellUnion {
-	covering := rc.CellUnion(region)
-	covering.Denormalize(clamp(rc.MinLevel, 0, MaxLevel), clamp(rc.LevelMod, 1, 3))
-	return covering
+	c := rc.newCoverer()
+	c.coveringInternal(region)
+	if c.minLevel > 0 || c.levelMod > 1 {
+		c.result.Denormalize(c.minLevel, c.levelMod)
+	}
+	return c.result
 }
 
 // InteriorCovering returns a CellUnion that is contained within the given region and satisfies the various restrictions.
 func (rc *RegionCoverer) InteriorCovering(region Region) CellUnion {
-	intCovering := rc.InteriorCellUnion(region)
-	intCovering.Denormalize(clamp(rc.MinLevel, 0, MaxLevel), clamp(rc.LevelMod, 1, 3))
-	return intCovering
+	c := rc.newCoverer()
+	c.interiorCovering = true
+	c.coveringInternal(region)
+	if c.minLevel > 0 || c.levelMod > 1 {
+		c.result.Denormalize(c.minLevel, c.levelMod)
+	}
+	return c.result
 }
 
 // CellUnion returns a normalized CellUnion that covers the given region and
@@ -366,9 +385,8 @@ func (rc *RegionCoverer) InteriorCovering(region Region) CellUnion {
 func (rc *RegionCoverer) CellUnion(region Region) CellUnion {
 	c := rc.newCoverer()
 	c.coveringInternal(region)
-	cu := c.result
-	cu.Normalize()
-	return cu
+	// coveringInternal already normalized c.result.
+	return c.result
 }
 
 // InteriorCellUnion returns a normalized CellUnion that is contained within the given region and
@@ -381,9 +399,8 @@ func (rc *RegionCoverer) InteriorCellUnion(region Region) CellUnion {
 	c := rc.newCoverer()
 	c.interiorCovering = true
 	c.coveringInternal(region)
-	cu := c.result
-	cu.Normalize()
-	return cu
+	// coveringInternal already normalized c.result.
+	return c.result
 }
 
 // FastCovering returns a CellUnion that covers the given region similar to Covering,

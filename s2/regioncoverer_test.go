@@ -19,6 +19,7 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -294,6 +295,140 @@ func TestRegionCovererIsCanonical(t *testing.T) {
 		cu := makeCellUnion(test.cells...)
 		if got := test.cov.IsCanonical(cu); got != test.want {
 			t.Errorf("IsCanonical(%v) = %t, want %t", cu, got, test.want)
+		}
+	}
+}
+
+func TestRegionCovererPriorityQueue(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	randomPriorities := make([]int, 128)
+	for i := range randomPriorities {
+		randomPriorities[i] = rng.Intn(64) - 32
+	}
+
+	cases := []struct {
+		name       string
+		priorities []int
+	}{
+		{name: "Single", priorities: []int{-5}},
+		{name: "Ascending", priorities: []int{-10, -5, -1, 0, 1, 5, 10}},
+		{name: "Descending", priorities: []int{10, 5, 1, 0, -1, -5, -10}},
+		{name: "AllTies", priorities: []int{7, 7, 7, 7, 7}},
+		{name: "Duplicates", priorities: []int{3, -2, 3, 5, -2, 0, 5, 3}},
+		{name: "Random", priorities: randomPriorities},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var pq priorityQueue
+			want := slices.Clone(tc.priorities)
+			slices.SortFunc(want, func(a, b int) int { return b - a })
+
+			for _, p := range tc.priorities {
+				pq.push(&candidate{priority: p})
+			}
+			if len(pq) != len(tc.priorities) {
+				t.Fatalf("len(pq) = %d, want %d", len(pq), len(tc.priorities))
+			}
+
+			got := make([]int, 0, len(tc.priorities))
+			for len(pq) > 0 {
+				got = append(got, pq.pop().priority)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("priorityQueue.pop() for %s = %v, want %v", tc.name, got, want)
+			}
+		})
+	}
+}
+
+func TestRegionCovererPriorityQueueResetClearsPointers(t *testing.T) {
+	var pq priorityQueue
+	for _, p := range []int{1, 5, 3, 2, 4} {
+		pq.push(&candidate{priority: p})
+	}
+	backing := pq[:cap(pq)]
+	pq.reset()
+	if len(pq) != 0 {
+		t.Errorf("len(pq) after reset = %d, want 0", len(pq))
+	}
+	for i, elem := range backing {
+		if elem != nil {
+			t.Errorf("backing[%d] after reset = %v, want nil", i, elem)
+		}
+	}
+}
+
+func TestRegionCovererCellUnionNormalized(t *testing.T) {
+	// Verify CellUnion and InteriorCellUnion always return normalized CellUnions
+	// (even when MinLevel > 0 or LevelMod > 1), while Covering and InteriorCovering
+	// return canonical denormalized coverings matching the normalized union.
+	regions := []struct {
+		name string
+		reg  Region
+	}{
+		{name: "CapMountainView500km", reg: CapFromCenterAngle(PointFromLatLng(LatLngFromDegrees(37.422, -122.084)), kmToAngle(500))},
+		{name: "CapSydney2000km", reg: CapFromCenterAngle(PointFromLatLng(LatLngFromDegrees(-33.8688, 151.2093)), kmToAngle(2000))},
+		{name: "CellLevel8", reg: CellFromCellID(cellIDFromPoint(PointFromLatLng(LatLngFromDegrees(37.422, -122.084))).Parent(8))},
+		{name: "RectBayArea", reg: RectFromLatLng(LatLngFromDegrees(37.0, -122.5)).AddPoint(LatLngFromDegrees(38.0, -121.5))},
+		{name: "FullCap", reg: FullCap()},
+		{name: "EmptyCap", reg: EmptyCap()},
+	}
+	coverers := []*RegionCoverer{
+		{MinLevel: 0, MaxLevel: 30, LevelMod: 1, MaxCells: 8},
+		{MinLevel: 0, MaxLevel: 30, LevelMod: 1, MaxCells: 1},
+		{MinLevel: 4, MaxLevel: 12, LevelMod: 1, MaxCells: 16},
+		{MinLevel: 2, MaxLevel: 14, LevelMod: 2, MaxCells: 16},
+		{MinLevel: 3, MaxLevel: 15, LevelMod: 3, MaxCells: 32},
+		{MinLevel: -1, MaxLevel: 40, LevelMod: 0, MaxCells: 8},
+		{MinLevel: -1, MaxLevel: 40, LevelMod: 5, MaxCells: 12},
+	}
+
+	type testCase struct {
+		name string
+		reg  Region
+		rc   *RegionCoverer
+	}
+	cases := make([]testCase, 0, len(regions)*len(coverers)+1)
+	for _, r := range regions {
+		for _, rc := range coverers {
+			cases = append(cases, testCase{name: r.name, reg: r.reg, rc: rc})
+		}
+	}
+	// Leaf-level boundary (MinLevel == MaxLevel == MaxLevel) on a leaf cell.
+	cases = append(cases, testCase{
+		name: "LeafCell",
+		reg:  CellFromCellID(cellIDFromPoint(PointFromLatLng(LatLngFromDegrees(37.422, -122.084)))),
+		rc:   &RegionCoverer{MinLevel: MaxLevel, MaxLevel: MaxLevel, LevelMod: 1, MaxCells: 8},
+	})
+
+	for _, tc := range cases {
+		cu := tc.rc.CellUnion(tc.reg)
+		if !cu.IsNormalized() {
+			t.Errorf("%s %+v: CellUnion = %v, want normalized", tc.name, *tc.rc, cu)
+		}
+		cov := tc.rc.Covering(tc.reg)
+		if !tc.rc.IsCanonical(cov) {
+			t.Errorf("%s %+v: Covering = %v, want canonical", tc.name, *tc.rc, cov)
+		}
+		denorm := append(CellUnion(nil), cu...)
+		denorm.Denormalize(clamp(tc.rc.MinLevel, 0, MaxLevel), clamp(tc.rc.LevelMod, 1, 3))
+		if !cov.Equal(denorm) {
+			t.Errorf("%s %+v: Covering = %v, want %v", tc.name, *tc.rc, cov, denorm)
+		}
+
+		icu := tc.rc.InteriorCellUnion(tc.reg)
+		if !icu.IsNormalized() {
+			t.Errorf("%s %+v: InteriorCellUnion = %v, want normalized", tc.name, *tc.rc, icu)
+		}
+		icov := tc.rc.InteriorCovering(tc.reg)
+		if !tc.rc.IsCanonical(icov) {
+			t.Errorf("%s %+v: InteriorCovering = %v, want canonical", tc.name, *tc.rc, icov)
+		}
+		idenorm := append(CellUnion(nil), icu...)
+		idenorm.Denormalize(clamp(tc.rc.MinLevel, 0, MaxLevel), clamp(tc.rc.LevelMod, 1, 3))
+		if !icov.Equal(idenorm) {
+			t.Errorf("%s %+v: InteriorCovering = %v, want %v", tc.name, *tc.rc, icov, idenorm)
 		}
 	}
 }
