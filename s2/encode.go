@@ -47,14 +47,35 @@ const (
 type encoder struct {
 	w   io.Writer // the real writer passed to Encode
 	err error
+	buf []byte
+}
+
+func (e *encoder) buffer() []byte {
+	if e.buf == nil {
+		e.buf = make([]byte, binary.MaxVarintLen64)
+	}
+	return e.buf
+}
+
+func (e *encoder) writeByte(b byte) {
+	if e.err != nil {
+		return
+	}
+	if bw, ok := e.w.(io.ByteWriter); ok {
+		e.err = bw.WriteByte(b)
+		return
+	}
+	buf := e.buffer()
+	buf[0] = b
+	_, e.err = e.w.Write(buf[:1])
 }
 
 func (e *encoder) writeUvarint(x uint64) {
 	if e.err != nil {
 		return
 	}
-	var buf [binary.MaxVarintLen64]byte
-	n := binary.PutUvarint(buf[:], x)
+	buf := e.buffer()
+	n := binary.PutUvarint(buf, x)
 	_, e.err = e.w.Write(buf[:n])
 }
 
@@ -62,74 +83,88 @@ func (e *encoder) writeBool(x bool) {
 	if e.err != nil {
 		return
 	}
-	var val int8
 	if x {
-		val = 1
+		e.writeByte(1)
+	} else {
+		e.writeByte(0)
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, val)
 }
 
 func (e *encoder) writeInt8(x int8) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	e.writeByte(byte(x))
 }
 
 func (e *encoder) writeInt16(x int16) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	buf := e.buffer()[:2]
+	binary.LittleEndian.PutUint16(buf, uint16(x))
+	_, e.err = e.w.Write(buf)
 }
 
 func (e *encoder) writeInt32(x int32) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	buf := e.buffer()[:4]
+	binary.LittleEndian.PutUint32(buf, uint32(x))
+	_, e.err = e.w.Write(buf)
 }
 
 func (e *encoder) writeInt64(x int64) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	buf := e.buffer()[:8]
+	binary.LittleEndian.PutUint64(buf, uint64(x))
+	_, e.err = e.w.Write(buf)
 }
 
 func (e *encoder) writeUint8(x uint8) {
 	if e.err != nil {
 		return
 	}
-	_, e.err = e.w.Write([]byte{x})
+	e.writeByte(x)
 }
 
 func (e *encoder) writeUint32(x uint32) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	buf := e.buffer()[:4]
+	binary.LittleEndian.PutUint32(buf, x)
+	_, e.err = e.w.Write(buf)
 }
 
 func (e *encoder) writeUint64(x uint64) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	buf := e.buffer()[:8]
+	binary.LittleEndian.PutUint64(buf, x)
+	_, e.err = e.w.Write(buf)
 }
 
 func (e *encoder) writeFloat32(x float32) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	buf := e.buffer()[:4]
+	binary.LittleEndian.PutUint32(buf, math.Float32bits(x))
+	_, e.err = e.w.Write(buf)
 }
 
 func (e *encoder) writeFloat64(x float64) {
 	if e.err != nil {
 		return
 	}
-	e.err = binary.Write(e.w, binary.LittleEndian, x)
+	buf := e.buffer()[:8]
+	binary.LittleEndian.PutUint64(buf, math.Float64bits(x))
+	_, e.err = e.w.Write(buf)
 }
 
 type byteReader interface {
@@ -150,7 +185,7 @@ type decoder struct {
 	buf []byte
 }
 
-// Get a buffer of size 8, to avoid allocating over and over.
+// Get a buffer of size 8, to avoid allocating over and over while keeping decoder on the stack.
 func (d *decoder) buffer() []byte {
 	if d.buf == nil {
 		d.buf = make([]byte, 8)
@@ -158,21 +193,28 @@ func (d *decoder) buffer() []byte {
 	return d.buf
 }
 
-func (d *decoder) readBool() (x bool) {
+func (d *decoder) readBool() bool {
 	if d.err != nil {
-		return
+		return false
 	}
-	var val int8
-	d.err = binary.Read(d.r, binary.LittleEndian, &val)
-	return val == 1
+	b, err := d.r.ReadByte()
+	if err != nil {
+		d.err = err
+		return false
+	}
+	return b == 1
 }
 
-func (d *decoder) readInt8() (x int8) {
+func (d *decoder) readInt8() int8 {
 	if d.err != nil {
-		return
+		return 0
 	}
-	d.err = binary.Read(d.r, binary.LittleEndian, &x)
-	return
+	b, err := d.r.ReadByte()
+	if err != nil {
+		d.err = err
+		return 0
+	}
+	return int8(b)
 }
 
 func (d *decoder) readUint8() (x uint8) {
@@ -183,20 +225,26 @@ func (d *decoder) readUint8() (x uint8) {
 	return
 }
 
-func (d *decoder) readUint32() (x uint32) {
+func (d *decoder) readUint32() uint32 {
 	if d.err != nil {
-		return
+		return 0
 	}
-	d.err = binary.Read(d.r, binary.LittleEndian, &x)
-	return
+	buf := d.buffer()[:4]
+	if _, d.err = io.ReadFull(d.r, buf); d.err != nil {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(buf)
 }
 
-func (d *decoder) readUint64() (x uint64) {
+func (d *decoder) readUint64() uint64 {
 	if d.err != nil {
-		return
+		return 0
 	}
-	d.err = binary.Read(d.r, binary.LittleEndian, &x)
-	return
+	buf := d.buffer()
+	if _, d.err = io.ReadFull(d.r, buf); d.err != nil {
+		return 0
+	}
+	return binary.LittleEndian.Uint64(buf)
 }
 
 func (d *decoder) readFloat64() float64 {
@@ -204,7 +252,9 @@ func (d *decoder) readFloat64() float64 {
 		return 0
 	}
 	buf := d.buffer()
-	_, d.err = io.ReadFull(d.r, buf)
+	if _, d.err = io.ReadFull(d.r, buf); d.err != nil {
+		return 0
+	}
 	return math.Float64frombits(binary.LittleEndian.Uint64(buf))
 }
 
