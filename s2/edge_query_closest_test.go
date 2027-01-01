@@ -401,6 +401,117 @@ func TestClosestEdgeQueryShapeIndexTargetOptimizedMatchesBruteForce(t *testing.T
 	}
 }
 
+func TestClosestEdgeQueryFindEdgeEmpty(t *testing.T) {
+	target := NewMinDistanceToPointTarget(parsePoint("0:0"))
+
+	emptyIdx := NewShapeIndex()
+	qEmpty := NewClosestEdgeQuery(emptyIdx, nil)
+	if res := qEmpty.FindEdge(target); !res.IsEmpty() {
+		t.Errorf("FindEdge on empty index = %+v, want IsEmpty() == true", res)
+	}
+
+	idx := makeShapeIndex("10:10 # #")
+	opts := NewClosestEdgeQueryOptions().DistanceLimit(s1.ChordAngleFromAngle(1 * s1.Degree))
+	qLimited := NewClosestEdgeQuery(idx, opts)
+	if res := qLimited.FindEdge(target); !res.IsEmpty() {
+		t.Errorf("FindEdge with unsatisfied DistanceLimit = %+v, want IsEmpty() == true", res)
+	}
+}
+
+func TestClosestEdgeQueryFindEdgePreservesMaxResults(t *testing.T) {
+	index := makeShapeIndex("0:1 | 0:2 | 0:3 # #")
+	q := NewClosestEdgeQuery(index, NewClosestEdgeQueryOptions().MaxResults(5))
+	target := NewMinDistanceToPointTarget(parsePoint("0:0"))
+
+	res := q.FindEdge(target)
+	if res.IsEmpty() || res.EdgeID() != 0 {
+		t.Fatalf("FindEdge(0:0) = %+v, want EdgeID == 0", res)
+	}
+	if got := len(q.FindEdges(target)); got != 3 {
+		t.Errorf("len(FindEdges(0:0)) after FindEdge = %d, want 3 (MaxResults preserved)", got)
+	}
+}
+
+func TestClosestEdgeQueryEdgeMultiShape(t *testing.T) {
+	index := NewShapeIndex()
+	index.Add(LaxPolylineFromPoints(parsePoints("10:0, 10:2")))
+	index.Add(LaxPolylineFromPoints(parsePoints("0:0, 0:2, 0:4")))
+	index.Build()
+
+	q := NewClosestEdgeQuery(index, nil)
+	res := q.FindEdge(NewMinDistanceToPointTarget(parsePoint("0:3")))
+	if res.IsEmpty() || res.IsInterior() {
+		t.Fatalf("FindEdge(0:3) = %+v, want non-empty boundary edge", res)
+	}
+	if got, want := res.ShapeID(), int32(1); got != want {
+		t.Errorf("FindEdge(0:3).ShapeID() = %d, want %d", got, want)
+	}
+	if got, want := res.EdgeID(), int32(1); got != want {
+		t.Errorf("FindEdge(0:3).EdgeID() = %d, want %d", got, want)
+	}
+	wantEdge := Edge{parsePoint("0:2"), parsePoint("0:4")}
+	if got := q.Edge(res); got != wantEdge {
+		t.Errorf("Edge(%+v) = %v, want %v", res, got, wantEdge)
+	}
+}
+
+func TestClosestEdgeQueryProject(t *testing.T) {
+	idx := NewShapeIndex()
+	idx.Add(makePolygon("0:0, 0:4, 4:4, 4:0", true))
+	idx.Build()
+
+	q := NewClosestEdgeQuery(idx, NewClosestEdgeQueryOptions().IncludeInteriors(true))
+
+	// Point inside polygon projects onto itself via an interior result.
+	inside := parsePoint("2:2")
+	resIn := q.FindEdge(NewMinDistanceToPointTarget(inside))
+	if !resIn.IsInterior() {
+		t.Fatalf("FindEdge(%v) = %+v, want IsInterior() == true", inside, resIn)
+	}
+	if got := q.Project(inside, resIn); got != inside {
+		t.Errorf("Project(%v, interior) = %v, want %v", inside, got, inside)
+	}
+
+	// Point south of the equator edge (0:0 -> 0:4) projects orthogonally to 0:2.
+	outside := parsePoint("-2:2")
+	resOut := q.FindEdge(NewMinDistanceToPointTarget(outside))
+	if resOut.IsEmpty() || resOut.IsInterior() {
+		t.Fatalf("FindEdge(%v) = %+v, want boundary edge result", outside, resOut)
+	}
+	wantEdge := Edge{parsePoint("0:0"), parsePoint("0:4")}
+	if got := q.Edge(resOut); got != wantEdge {
+		t.Errorf("Edge(%+v) = %v, want %v", resOut, got, wantEdge)
+	}
+	wantProj := parsePoint("0:2")
+	if got := q.Project(outside, resOut); got.Distance(wantProj) > s1.Angle(1e-12) {
+		t.Errorf("Project(%v, %+v) = %v, want %v (dist=%v)", outside, resOut, got, wantProj, got.Distance(wantProj))
+	}
+
+	// Point past the southwest corner clamps to endpoint 0:0.
+	corner := parsePoint("-2:-2")
+	resCorner := q.FindEdge(NewMinDistanceToPointTarget(corner))
+	if resCorner.IsEmpty() || resCorner.IsInterior() {
+		t.Fatalf("FindEdge(%v) = %+v, want boundary edge result", corner, resCorner)
+	}
+	wantCorner := parsePoint("0:0")
+	if got := q.Project(corner, resCorner); got.Distance(wantCorner) > s1.Angle(1e-12) {
+		t.Errorf("Project(%v, %+v) = %v, want endpoint %v", corner, resCorner, got, wantCorner)
+	}
+
+	// 0D PointVector projects onto the matched point itself.
+	ptIdx := makeShapeIndex("1:1 | 1:5 # #")
+	qPt := NewClosestEdgeQuery(ptIdx, nil)
+	queryPt := parsePoint("2:1")
+	resPt := qPt.FindEdge(NewMinDistanceToPointTarget(queryPt))
+	if resPt.IsEmpty() || resPt.IsInterior() {
+		t.Fatalf("FindEdge(%v) on PointVector = %+v, want point result", queryPt, resPt)
+	}
+	wantPt := parsePoint("1:1")
+	if got := qPt.Project(queryPt, resPt); got.Distance(wantPt) > s1.Angle(1e-12) {
+		t.Errorf("Project(%v, %+v) on PointVector = %v, want %v", queryPt, resPt, got, wantPt)
+	}
+}
+
 // TODO(roberts): Remaining tests to implement.
 //
 // TestClosestEdgeQueryTestReuseOfQuery) {

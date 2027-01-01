@@ -263,6 +263,58 @@ func TestFurthestEdgeQueryFullPolygonTarget(t *testing.T) {
 	}
 }
 
+func TestFurthestEdgeQueryFindEdgeAndEdge(t *testing.T) {
+	target := NewMaxDistanceToPointTarget(parsePoint("0:4"))
+
+	// Empty index returns an empty result.
+	emptyIdx := NewShapeIndex()
+	qEmpty := NewFurthestEdgeQuery(emptyIdx, nil)
+	if res := qEmpty.FindEdge(target); !res.IsEmpty() {
+		t.Errorf("FindEdge on empty index = %+v, want IsEmpty() == true", res)
+	}
+
+	// Unsatisfied DistanceLimit returns an empty result.
+	nearIdx := makeShapeIndex("0:3 # #")
+	qLimited := NewFurthestEdgeQuery(nearIdx, NewFurthestEdgeQueryOptions().
+		DistanceLimit(s1.ChordAngleFromAngle(10*s1.Degree)))
+	if res := qLimited.FindEdge(target); !res.IsEmpty() {
+		t.Errorf("FindEdge with unsatisfied DistanceLimit = %+v, want IsEmpty() == true", res)
+	}
+
+	// FindEdge does not clobber MaxResults > 1 on subsequent FindEdges calls.
+	ptsIdx := makeShapeIndex("0:1 | 0:2 | 0:3 # #")
+	q := NewFurthestEdgeQuery(ptsIdx, NewFurthestEdgeQueryOptions().MaxResults(5))
+	res := q.FindEdge(target)
+	if res.IsEmpty() || res.EdgeID() != 0 {
+		t.Fatalf("FindEdge(0:4) = %+v, want EdgeID == 0", res)
+	}
+	if got := len(q.FindEdges(target)); got != 3 {
+		t.Errorf("len(FindEdges(0:4)) after FindEdge = %d, want 3 (MaxResults preserved)", got)
+	}
+
+	// Multi-shape index resolves non-zero ShapeID and EdgeID via Edge.
+	multiIdx := NewShapeIndex()
+	multiIdx.Add(LaxPolylineFromPoints(parsePoints("0:0, 0:1")))
+	multiIdx.Add(LaxPolylineFromPoints(parsePoints("0:10, 0:12, 0:15")))
+	multiIdx.Build()
+
+	qMulti := NewFurthestEdgeQuery(multiIdx, nil)
+	resMulti := qMulti.FindEdge(NewMaxDistanceToPointTarget(parsePoint("0:0")))
+	if resMulti.IsEmpty() || resMulti.IsInterior() {
+		t.Fatalf("FindEdge(0:0) on multiIdx = %+v, want edge result", resMulti)
+	}
+	if got, want := resMulti.ShapeID(), int32(1); got != want {
+		t.Errorf("FindEdge(0:0).ShapeID() = %d, want %d", got, want)
+	}
+	if got, want := resMulti.EdgeID(), int32(1); got != want {
+		t.Errorf("FindEdge(0:0).EdgeID() = %d, want %d", got, want)
+	}
+	wantEdge := Edge{parsePoint("0:12"), parsePoint("0:15")}
+	if got := qMulti.Edge(resMulti); got != wantEdge {
+		t.Errorf("Edge(%+v) = %v, want %v", resMulti, got, wantEdge)
+	}
+}
+
 /*
 func TestFurthestEdgeQueryCircleEdges(t *testing.T) {
 	testEdgeQueryWithGenerator(t,
