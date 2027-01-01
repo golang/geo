@@ -21,6 +21,7 @@ import (
 	"math/rand"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/golang/geo/r1"
@@ -1340,6 +1341,337 @@ func TestCellUnionDecodeAboveInitialCap(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("CellUnion.Decode()[%d] = %v, want %v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestCellUnionLowerBoundBinarySearch(t *testing.T) {
+	cu := CellUnion{
+		CellIDFromString("0/0"),
+		CellIDFromString("1/0"),
+		CellIDFromString("1/0"),
+		CellIDFromString("2/1"),
+		CellIDFromString("4/3"),
+	}
+	tests := []struct {
+		name   string
+		begin  int
+		end    int
+		target CellID
+		want   int
+	}{
+		{name: "first_element", begin: 0, end: len(cu), target: CellIDFromString("0/0"), want: 0},
+		{name: "first_duplicate", begin: 0, end: len(cu), target: CellIDFromString("1/0"), want: 1},
+		{name: "second_duplicate_from_offset", begin: 2, end: len(cu), target: CellIDFromString("1/0"), want: 2},
+		{name: "between_elements", begin: 0, end: len(cu), target: CellIDFromString("2/0"), want: 3},
+		{name: "past_end", begin: 0, end: len(cu), target: CellIDFromString("5/0"), want: len(cu)},
+		{name: "empty_range", begin: 3, end: 3, target: CellIDFromString("0/0"), want: 3},
+		{name: "inverted_range_returns_end", begin: 4, end: 2, target: CellIDFromString("0/0"), want: 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cu.lowerBound(tc.begin, tc.end, tc.target); got != tc.want {
+				t.Errorf("cu.lowerBound(%d, %d, %v) = %d, want %d", tc.begin, tc.end, tc.target, got, tc.want)
+			}
+		})
+	}
+
+	// Exhaustive check against linear scan across begin, sub-slice end < len(big)
+	// (exercising gallop overshoot clamping), and both member and non-member
+	// strictly-between targets on a deterministic 64-element CellUnion.
+	rng := rand.New(rand.NewSource(7))
+	big := make(CellUnion, 64)
+	for i := range big {
+		big[i] = randomCellIDForLevel(10+rng.Intn(MaxLevel-9), rng)
+	}
+	big.Normalize()
+	if len(big) < 32 {
+		t.Fatalf("len(big) = %d, want >= 32 for gallop coverage", len(big))
+	}
+
+	targets := []CellID{
+		0,
+		big[0] - 1,
+		big[0],
+		big[0] + 1,
+		big[len(big)/4] + 1,
+		big[len(big)/2] - 1,
+		big[len(big)/2],
+		big[len(big)/2] + 1,
+		big[len(big)-1] - 1,
+		big[len(big)-1],
+		big[len(big)-1] + 1,
+		SentinelCellID,
+	}
+	ends := []int{0, 1, 2, len(big) / 2, len(big) - 7, len(big)}
+	for _, end := range ends {
+		for begin := 0; begin <= end; begin++ {
+			for _, target := range targets {
+				want := end
+				for i := begin; i < end; i++ {
+					if big[i] >= target {
+						want = i
+						break
+					}
+				}
+				if got := big.lowerBound(begin, end, target); got != want {
+					t.Fatalf("big.lowerBound(%d, %d, %v) = %d, want %d", begin, end, target, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestCellUnionUpperBound(t *testing.T) {
+	c0 := CellIDFromString("1/0")
+	c1 := CellIDFromString("2/1")
+	c2 := CellIDFromString("4/3")
+
+	tests := []struct {
+		name   string
+		cu     CellUnion
+		target CellID
+		want   int
+	}{
+		{name: "empty_zero", cu: CellUnion{}, target: CellID(0), want: 0},
+		{name: "empty_cell", cu: CellUnion{}, target: c0, want: 0},
+		{name: "empty_sentinel", cu: CellUnion{}, target: SentinelCellID, want: 0},
+		{name: "singleton_before", cu: CellUnion{c0}, target: c0.RangeMin(), want: 0},
+		{name: "singleton_equal", cu: CellUnion{c0}, target: c0, want: 1},
+		{name: "singleton_after", cu: CellUnion{c0}, target: c0.RangeMax(), want: 1},
+		{name: "singleton_zero", cu: CellUnion{c0}, target: CellID(0), want: 0},
+		{name: "singleton_sentinel", cu: CellUnion{c0}, target: SentinelCellID, want: 1},
+		{name: "duplicates_skips_all", cu: CellUnion{c0, c1, c1, c1, c2}, target: c1, want: 4},
+		{name: "duplicates_before_first", cu: CellUnion{c0, c1, c1, c2}, target: c0 - 1, want: 0},
+		{name: "duplicates_past_last", cu: CellUnion{c0, c1, c1, c2}, target: c2, want: 4},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cu.upperBound(tc.target); got != tc.want {
+				t.Errorf("%v.upperBound(%v) = %d, want %d", tc.cu, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCellUnionCellIDQueries(t *testing.T) {
+	c0 := CellIDFromString("1/0")
+	c1 := CellIDFromString("2/1")
+	c2 := CellIDFromString("4/3")
+
+	tests := []struct {
+		name           string
+		cu             CellUnion
+		probe          CellID
+		wantContains   bool
+		wantIntersects bool
+	}{
+		{name: "empty_zero", cu: CellUnion{}, probe: CellID(0), wantContains: false, wantIntersects: false},
+		{name: "empty_cell", cu: CellUnion{}, probe: c0, wantContains: false, wantIntersects: false},
+		{name: "empty_sentinel", cu: CellUnion{}, probe: SentinelCellID, wantContains: false, wantIntersects: false},
+		// CellID(0).RangeMax() wraps to ^uint64(0), so any non-empty union satisfies
+		// cu[0].RangeMin() <= CellID(0).RangeMax() while ContainsCellID remains false.
+		{name: "singleton_zero", cu: CellUnion{c0}, probe: CellID(0), wantContains: false, wantIntersects: true},
+		{name: "singleton_sentinel", cu: CellUnion{c0}, probe: SentinelCellID, wantContains: false, wantIntersects: false},
+		{name: "singleton_before_range_min", cu: CellUnion{c0}, probe: c0.RangeMin().Prev(), wantContains: false, wantIntersects: false},
+		{name: "singleton_range_min", cu: CellUnion{c0}, probe: c0.RangeMin(), wantContains: true, wantIntersects: true},
+		{name: "singleton_exact", cu: CellUnion{c0}, probe: c0, wantContains: true, wantIntersects: true},
+		{name: "singleton_range_max", cu: CellUnion{c0}, probe: c0.RangeMax(), wantContains: true, wantIntersects: true},
+		{name: "singleton_after_range_max", cu: CellUnion{c0}, probe: c0.RangeMax().Next(), wantContains: false, wantIntersects: false},
+		{name: "singleton_parent_intersects_only", cu: CellUnion{c0}, probe: c0.Parent(0), wantContains: false, wantIntersects: true},
+		{name: "singleton_child_contained", cu: CellUnion{c0}, probe: c0.ChildBegin(), wantContains: true, wantIntersects: true},
+		{name: "multi_with_duplicates_exact", cu: CellUnion{c0, c1, c1, c2}, probe: c1, wantContains: true, wantIntersects: true},
+		{name: "multi_with_duplicates_range_min", cu: CellUnion{c0, c1, c1, c2}, probe: c1.RangeMin(), wantContains: true, wantIntersects: true},
+		{name: "multi_with_duplicates_range_max", cu: CellUnion{c0, c1, c1, c2}, probe: c1.RangeMax(), wantContains: true, wantIntersects: true},
+		{name: "multi_between_cells", cu: CellUnion{c0, c2}, probe: c1, wantContains: false, wantIntersects: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cu.ContainsCellID(tc.probe); got != tc.wantContains {
+				t.Errorf("%v.ContainsCellID(%v) = %t, want %t", tc.cu, tc.probe, got, tc.wantContains)
+			}
+			if got := tc.cu.IntersectsCellID(tc.probe); got != tc.wantIntersects {
+				t.Errorf("%v.IntersectsCellID(%v) = %t, want %t", tc.cu, tc.probe, got, tc.wantIntersects)
+			}
+		})
+	}
+}
+
+func TestCellUnionNormalizeEdgeCases(t *testing.T) {
+	p0 := CellIDFromString("1/0")
+	p0Children := p0.Children()
+	p0Grand := p0Children[0].Children()
+
+	allFaces := make(CellUnion, 0, 6)
+	allLevel1Unsorted := make(CellUnion, 0, 24)
+	for f := range 6 {
+		face := CellIDFromFace(f)
+		allFaces = append(allFaces, face)
+		ch := face.Children()
+		allLevel1Unsorted = append(allLevel1Unsorted, ch[3], ch[1], ch[0], ch[2])
+	}
+	slices.Reverse(allLevel1Unsorted)
+
+	tests := []struct {
+		name string
+		in   CellUnion
+		want CellUnion
+	}{
+		{name: "nil", in: nil, want: CellUnion{}},
+		{name: "empty", in: CellUnion{}, want: CellUnion{}},
+		{name: "duplicates", in: CellUnion{p0, p0, p0}, want: CellUnion{p0}},
+		{
+			name: "unsorted",
+			in:   CellUnion{CellIDFromString("4/3"), CellIDFromString("0/0"), CellIDFromString("2/1")},
+			want: CellUnion{CellIDFromString("0/0"), CellIDFromString("2/1"), CellIDFromString("4/3")},
+		},
+		{name: "parent_contains_child", in: CellUnion{p0Grand[2], p0, p0Children[3]}, want: CellUnion{p0}},
+		{
+			name: "cascading_four_sibling_collapse",
+			in: CellUnion{
+				p0Grand[3], p0Grand[1], p0Grand[0], p0Grand[2],
+				p0Children[3], p0Children[1], p0Children[2],
+			},
+			want: CellUnion{p0},
+		},
+		{name: "full_sphere_six_faces", in: allLevel1Unsorted, want: allFaces},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cu := slices.Clone(tc.in)
+			cu.Normalize()
+			if !cu.IsNormalized() {
+				t.Fatalf("CellUnion(%v).Normalize() = %v, IsNormalized() = false, want true", tc.in, cu)
+			}
+			if !slices.Equal(cu, tc.want) {
+				t.Errorf("CellUnion(%v).Normalize() = %v, want %v", tc.in, cu, tc.want)
+			}
+		})
+	}
+}
+
+func TestCellUnionNormalizeAndContainsPointAllocs(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	base := make(CellUnion, 256)
+	for i := range base {
+		base[i] = randomCellIDForLevel(rng.Intn(MaxLevel+1), rng)
+	}
+	scratch := make(CellUnion, len(base))
+	var work CellUnion
+
+	allocs := testing.AllocsPerRun(20, func() {
+		work = scratch
+		copy(work, base)
+		work.Normalize()
+	})
+	if allocs > 1 {
+		t.Errorf("CellUnion.Normalize() allocs = %v, want <= 1", allocs)
+	}
+	if !work.IsNormalized() {
+		t.Errorf("work.Normalize() IsNormalized() = false, want true")
+	}
+
+	// Verify Normalize does not overwrite an aliased slice header's backing
+	// array with collapsed parents (preserving safety for value copies).
+	p0 := CellIDFromString("1/0")
+	children := p0.Children()
+	orig := CellUnion{children[0], children[1], children[2], children[3]}
+	alias := orig
+	alias.Normalize()
+	if want := (CellUnion{p0}); !slices.Equal(alias, want) {
+		t.Fatalf("alias.Normalize() = %v, want %v", alias, want)
+	}
+	for i, c := range children {
+		if orig[i] != c {
+			t.Errorf("orig[%d] after alias.Normalize() = %v, want %v", i, orig[i], c)
+		}
+	}
+
+	probeCU := make(CellUnion, 256)
+	for i := range probeCU {
+		probeCU[i] = randomCellIDForLevel(10+rng.Intn(MaxLevel-9), rng)
+	}
+	probeCU.Normalize()
+	if len(probeCU) <= 50 {
+		t.Fatalf("len(probeCU) = %d, want > 50 after Normalize", len(probeCU))
+	}
+
+	p := parsePoint("10:20")
+	ptAllocs := testing.AllocsPerRun(50, func() {
+		_ = probeCU.ContainsPoint(p)
+	})
+	if ptAllocs != 0 {
+		t.Errorf("probeCU.ContainsPoint(%v) allocs = %v, want 0", p, ptAllocs)
+	}
+
+	// Verify empty, full-sphere, and zero-point ContainsPoint edge cases.
+	var emptyCU CellUnion
+	fullCU := CellUnion{
+		CellIDFromFace(0), CellIDFromFace(1), CellIDFromFace(2),
+		CellIDFromFace(3), CellIDFromFace(4), CellIDFromFace(5),
+	}
+	for _, q := range []Point{p, {}} {
+		if got := emptyCU.ContainsPoint(q); got {
+			t.Errorf("emptyCU.ContainsPoint(%v) = %t, want false", q, got)
+		}
+		if got := fullCU.ContainsPoint(q); !got {
+			t.Errorf("fullCU.ContainsPoint(%v) = %t, want true", q, got)
+		}
+	}
+
+	// Probe known-contained points (guaranteed true) plus random points.
+	containedHits := 0
+	probes := []Point{probeCU[0].Point(), probeCU[len(probeCU)-1].Point(), {}}
+	for range 50 {
+		probes = append(probes, randomPoint(rng))
+	}
+	for i, q := range probes {
+		got := probeCU.ContainsPoint(q)
+		want := probeCU.ContainsCell(CellFromPoint(q))
+		if got != want {
+			t.Errorf("probe %d: probeCU.ContainsPoint(%v) = %t, want %t", i, q, got, want)
+		}
+		if got {
+			containedHits++
+		}
+	}
+	if containedHits < 2 {
+		t.Errorf("containedHits = %d, want >= 2", containedHits)
+	}
+}
+
+func BenchmarkCellUnionFromIntersectionAsymmetric(b *testing.B) {
+	rng := rand.New(rand.NewSource(99))
+	large := make(CellUnion, 10000)
+	for i := range large {
+		large[i] = randomCellIDForLevel(15, rng)
+	}
+	large.Normalize()
+	probe := CellUnion{large[len(large)-1]}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = CellUnionFromIntersection(probe, large)
+	}
+}
+
+func BenchmarkCellUnionContainsPoint(b *testing.B) {
+	rng := rand.New(rand.NewSource(99))
+	cu := make(CellUnion, 1000)
+	for i := range cu {
+		cu[i] = randomCellIDForLevel(10+rng.Intn(MaxLevel-9), rng)
+	}
+	cu.Normalize()
+	if len(cu) <= 100 {
+		b.Fatalf("len(cu) = %d, want > 100 after Normalize", len(cu))
+	}
+	pts := make([]Point, 1024)
+	for i := range pts {
+		pts[i] = randomPoint(rng)
+	}
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		_ = cu.ContainsPoint(pts[i&1023])
+		i++
 	}
 }
 
