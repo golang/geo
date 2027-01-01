@@ -231,9 +231,9 @@ func (cu *CellUnion) IsNormalized() bool {
 	return true
 }
 
-// Normalize normalizes the CellUnion.
+// Normalize normalizes the CellUnion, replacing *cu with the normalized cells.
 func (cu *CellUnion) Normalize() {
-	sortCellIDs(*cu)
+	slices.Sort(*cu)
 
 	output := make([]CellID, 0, len(*cu)) // the list of accepted cells
 	// Loop invariant: output is a sorted list of cells with no redundancy.
@@ -276,10 +276,26 @@ func (cu *CellUnion) Normalize() {
 	*cu = output
 }
 
+// upperBound returns the smallest index i in [0, len(*cu)] such that id < (*cu)[i].
+// It requires that *cu is sorted in ascending order.
+func (cu *CellUnion) upperBound(id CellID) int {
+	s := *cu
+	lo, hi := 0, len(s)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if id < s[mid] {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo
+}
+
 // IntersectsCellID reports whether this CellUnion intersects the given cell ID.
 func (cu *CellUnion) IntersectsCellID(id CellID) bool {
 	// Find index of array item that occurs directly after our probe cell:
-	i := sort.Search(len(*cu), func(i int) bool { return id < (*cu)[i] })
+	i := cu.upperBound(id)
 
 	if i != len(*cu) && (*cu)[i].RangeMin() <= id.RangeMax() {
 		return true
@@ -295,7 +311,7 @@ func (cu *CellUnion) IntersectsCellID(id CellID) bool {
 // this behavior you must use one of the call Normalize() explicitly.
 func (cu *CellUnion) ContainsCellID(id CellID) bool {
 	// Find index of array item that occurs directly after our probe cell:
-	i := sort.Search(len(*cu), func(i int) bool { return id < (*cu)[i] })
+	i := cu.upperBound(id)
 
 	if i != len(*cu) && (*cu)[i].RangeMin() <= id {
 		return true
@@ -385,7 +401,7 @@ func (cu *CellUnion) IntersectsCell(c Cell) bool {
 
 // ContainsPoint reports whether this cell union contains the given point.
 func (cu *CellUnion) ContainsPoint(p Point) bool {
-	return cu.ContainsCell(CellFromPoint(p))
+	return cu.ContainsCellID(cellIDFromPoint(p))
 }
 
 // CellUnionBound computes a covering of the CellUnion.
@@ -447,14 +463,44 @@ func (cu *CellUnion) Intersects(o CellUnion) bool {
 // lowerBound returns the index in this CellUnion to the first element whose value
 // is not considered to go before the given cell id. (i.e., either it is equivalent
 // or comes after the given id.) If there is no match, then end is returned.
+// It requires that (*cu)[begin:end] is sorted in ascending order.
 func (cu *CellUnion) lowerBound(begin, end int, id CellID) int {
-	for i := begin; i < end; i++ {
-		if (*cu)[i] >= id {
-			return i
+	s := *cu
+	if begin >= end {
+		return end
+	}
+	if s[begin] >= id {
+		return begin
+	}
+	if begin+1 >= end || s[begin+1] >= id {
+		return begin + 1
+	}
+	return cu.lowerBoundGallop(begin+1, end, id)
+}
+
+// lowerBoundGallop performs galloping (exponential) search followed by binary
+// search on (*cu)[lo+1:end], assuming lo < end and (*cu)[lo] < id.
+func (cu *CellUnion) lowerBoundGallop(lo, end int, id CellID) int {
+	s := *cu
+	step := 1
+	for step < end-lo && s[lo+step] < id {
+		lo += step
+		step <<= 1
+	}
+	hi := end
+	if step < end-lo {
+		hi = lo + step
+	}
+	lo++
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if s[mid] < id {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
 	}
-
-	return end
+	return lo
 }
 
 // ExpandAtLevel expands this CellUnion by adding a rim of cells at expandLevel
@@ -488,7 +534,6 @@ func (cu *CellUnion) ExpandAtLevel(level int) {
 		output = append(output, id)
 		output = append(output, id.AllNeighbors(level)...)
 	}
-	sortCellIDs(output)
 
 	*cu = output
 	cu.Normalize()
