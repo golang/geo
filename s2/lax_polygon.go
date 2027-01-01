@@ -82,7 +82,9 @@ func LaxPolygonFromPolygon(p *Polygon) *LaxPolygon {
 			spans[i] = []Point{} // Empty span.
 		} else {
 			spans[i] = make([]Point, len(loop.vertices))
-			copy(spans[i], loop.vertices)
+			for j := range loop.vertices {
+				spans[i][j] = loop.OrientedVertex(j)
+			}
 		}
 	}
 	return LaxPolygonFromPoints(spans)
