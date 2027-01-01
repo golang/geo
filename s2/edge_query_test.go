@@ -69,6 +69,86 @@ func TestEdgeQueryMaxDistance(t *testing.T) {
 	}
 }
 
+func TestEdgeQueryLazyTestedEdgesAndReuse(t *testing.T) {
+	// Build an index large enough to exercise the optimized queue/processEdges
+	// path (> maxBruteForceIndexSize).
+	idx := NewShapeIndex()
+	loop := RegularLoop(parsePoint("10:20"), 5*s1.Degree, 256)
+	idx.Add(loop)
+	idx.Build()
+
+	closest := NewClosestEdgeQuery(idx, nil)
+	if closest.testedEdges != nil {
+		t.Errorf("NewClosestEdgeQuery().testedEdges = %v, want nil", closest.testedEdges)
+	}
+	furthest := NewFurthestEdgeQuery(idx, nil)
+	if furthest.testedEdges != nil {
+		t.Errorf("NewFurthestEdgeQuery().testedEdges = %v, want nil", furthest.testedEdges)
+	}
+
+	// Reusing the same EdgeQuery with maxError == 0 exercises the optimized heap
+	// and processEdges paths across multiple targets without allocating testedEdges.
+	targets := []Point{parsePoint("10:20"), parsePoint("12:22"), parsePoint("-30:60")}
+	for _, pt := range targets {
+		target := NewMinDistanceToPointTarget(pt)
+		res := closest.FindEdges(target)
+		if len(res) == 0 {
+			t.Errorf("closest.FindEdges(%v) returned 0 results, want > 0", pt)
+		}
+		if closest.testedEdges != nil {
+			t.Errorf("closest.testedEdges after FindEdges(%v) = %v, want nil", pt, closest.testedEdges)
+		}
+		if closest.queue.size() != 0 {
+			t.Errorf("closest.queue.size() after FindEdges(%v) = %d, want 0", pt, closest.queue.size())
+		}
+		for i, slot := range closest.queue.queue[:cap(closest.queue.queue)] {
+			if slot != (queryQueueEntry{}) {
+				t.Errorf("closest.queue backing[%d] after FindEdges(%v) = %+v, want zero", i, pt, slot)
+			}
+		}
+
+		maxRes := furthest.FindEdges(NewMaxDistanceToPointTarget(pt))
+		if len(maxRes) == 0 {
+			t.Errorf("furthest.FindEdges(%v) returned 0 results, want > 0", pt)
+		}
+		if furthest.testedEdges != nil {
+			t.Errorf("furthest.testedEdges after FindEdges(%v) = %v, want nil", pt, furthest.testedEdges)
+		}
+	}
+
+	// When avoidDuplicates is enabled (target uses maxError and maxResults > 1),
+	// testedEdges is allocated lazily on the first query and cleared on reuse.
+	dupOpts := NewClosestEdgeQueryOptions().MaxResults(4).MaxError(s1.ChordAngleFromAngle(0.1 * s1.Degree))
+	qDup := NewClosestEdgeQuery(idx, dupOpts)
+	targetIdx := makeShapeIndex("10:20 | 11:21 # #")
+	_ = qDup.FindEdges(NewMinDistanceToShapeIndexTarget(targetIdx))
+	if qDup.testedEdges == nil {
+		t.Fatalf("qDup.testedEdges = nil after avoidDuplicates query, want non-nil map")
+	}
+	sentinel := ShapeEdgeID{ShapeID: 99, EdgeID: 99}
+	qDup.testedEdges[sentinel] = 1
+	_ = qDup.FindEdges(NewMinDistanceToShapeIndexTarget(targetIdx))
+	if _, ok := qDup.testedEdges[sentinel]; ok {
+		t.Errorf("qDup.testedEdges retained sentinel %+v after reuse, want cleared", sentinel)
+	}
+
+	// DistanceLimit == 0 and no-match queries must return a non-nil empty slice
+	// (preserving baseline make([]EdgeQueryResult, 0) semantics).
+	zeroOpts := NewClosestEdgeQueryOptions().DistanceLimit(0)
+	qZero := NewClosestEdgeQuery(idx, zeroOpts)
+	emptyRes := qZero.FindEdges(NewMinDistanceToPointTarget(parsePoint("10:20")))
+	if emptyRes == nil || len(emptyRes) != 0 {
+		t.Errorf("qZero.FindEdges(distanceLimit=0) = %#v, want non-nil empty slice", emptyRes)
+	}
+
+	farOpts := NewClosestEdgeQueryOptions().DistanceLimit(s1.ChordAngleFromAngle(1 * s1.Degree))
+	qFar := NewClosestEdgeQuery(idx, farOpts)
+	noMatchRes := qFar.FindEdges(NewMinDistanceToPointTarget(parsePoint("-60:-120")))
+	if noMatchRes == nil || len(noMatchRes) != 0 {
+		t.Errorf("qFar.FindEdges(no match) = %#v, want non-nil empty slice", noMatchRes)
+	}
+}
+
 func TestEdgeQuerySortAndUnique(t *testing.T) {
 	tests := []struct {
 		have []EdgeQueryResult
