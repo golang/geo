@@ -19,6 +19,7 @@ import (
 	"math"
 	"math/rand"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -392,6 +393,142 @@ func benchmarkRegionCovererCovering(b *testing.B, genLabel func(n int) string, g
 					i++
 				}
 			})
+	}
+}
+
+func TestRegionCovererReplaceCellsWithAncestor(t *testing.T) {
+	before := CellIDFromFace(0).ChildBeginAtLevel(29)
+	parent := before.Next()
+	after := parent.Next()
+
+	// Children of parent at level 30 (leaves): children[0] == parent.RangeMin(),
+	// children[3] == parent.RangeMax().
+	children := parent.Children()
+	// Also test a level-28 parent with interior (non-boundary) leaf descendants.
+	parent28 := CellIDFromFace(1).ChildBeginAtLevel(28).Next()
+	before28 := parent28.Prev()
+	after28 := parent28.Next()
+	interior1 := parent28.Children()[1].ChildBeginAtLevel(30)
+	interior2 := parent28.Children()[2].ChildBeginAtLevel(30)
+
+	tests := []struct {
+		name     string
+		covering []CellID
+		id       CellID
+		want     []CellID
+	}{
+		{
+			name:     "range_min_at_start",
+			covering: []CellID{parent.RangeMin(), after.RangeMin()},
+			id:       parent,
+			want:     []CellID{parent, after.RangeMin()},
+		},
+		{
+			name:     "range_min_in_middle",
+			covering: []CellID{before.RangeMin(), parent.RangeMin(), after.RangeMin()},
+			id:       parent,
+			want:     []CellID{before.RangeMin(), parent, after.RangeMin()},
+		},
+		{
+			name:     "range_min_at_end",
+			covering: []CellID{before.RangeMin(), parent.RangeMin()},
+			id:       parent,
+			want:     []CellID{before.RangeMin(), parent},
+		},
+		{
+			name:     "range_max_only",
+			covering: []CellID{before.RangeMax(), parent.RangeMax(), after.RangeMin()},
+			id:       parent,
+			want:     []CellID{before.RangeMax(), parent, after.RangeMin()},
+		},
+		{
+			name:     "multiple_descendants",
+			covering: []CellID{before.RangeMin(), children[0], children[1], children[3], after.RangeMin()},
+			id:       parent,
+			want:     []CellID{before.RangeMin(), parent, after.RangeMin()},
+		},
+		{
+			name:     "non_boundary_descendants",
+			covering: []CellID{before28, interior1, interior2, after28},
+			id:       parent28,
+			want:     []CellID{before28, parent28, after28},
+		},
+	}
+
+	rc := &RegionCoverer{MinLevel: 0, MaxLevel: 30, LevelMod: 1, MaxCells: 2}
+	cov := rc.newCoverer()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in := slices.Clone(tc.covering)
+			got := cov.replaceCellsWithAncestor(in, tc.id)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("replaceCellsWithAncestor(%v, %v) = %v, want %v", tc.covering, tc.id, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegionCovererNormalizeCoveringPreservesOptions(t *testing.T) {
+	// 120 non-adjacent level-6 cells on face 0 stay 120 cells after Normalize/Denormalize,
+	// so excess*len > 10000 for MaxCells <= 4 (entering the recompute fallback branch).
+	nonAdjacent120 := make(CellUnion, 0, 120)
+	for id := CellIDFromFace(0).ChildBeginAtLevel(6); len(nonAdjacent120) < 120; id = id.Next().Next() {
+		nonAdjacent120 = append(nonAdjacent120, id)
+	}
+
+	// Combine a level-3 cell (expanded to 4 level-4 cells by Denormalize(4, 2))
+	// with 120 non-adjacent level-6 cells so covering is denormalized when
+	// entering the excess*len > 10000 fallback branch.
+	c3 := CellIDFromFace(0).ChildBeginAtLevel(3)
+	denormFallback := make(CellUnion, 0, 121)
+	denormFallback = append(denormFallback, c3)
+	for id := c3.Next().ChildBeginAtLevel(6); len(denormFallback) < 121; id = id.Next().Next() {
+		denormFallback = append(denormFallback, id)
+	}
+
+	tests := []struct {
+		name          string
+		opts          *RegionCoverer
+		covering      CellUnion
+		checkMaxCells bool
+	}{
+		{
+			name:     "non_adjacent_cells_preserve_options",
+			opts:     &RegionCoverer{MinLevel: 4, MaxLevel: 6, LevelMod: 2, MaxCells: 4},
+			covering: nonAdjacent120,
+		},
+		{
+			name:     "denormalized_fallback_with_min_level_and_level_mod",
+			opts:     &RegionCoverer{MinLevel: 4, MaxLevel: 6, LevelMod: 2, MaxCells: 4},
+			covering: denormFallback,
+		},
+		{
+			name:          "binding_max_cells_below_default",
+			opts:          &RegionCoverer{MinLevel: 0, MaxLevel: 6, LevelMod: 1, MaxCells: 2},
+			covering:      nonAdjacent120,
+			checkMaxCells: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := slices.Clone(tc.covering)
+			got := slices.Clone(tc.covering)
+
+			tc.opts.newCoverer().normalizeCovering(&got)
+
+			if !tc.opts.IsCanonical(got) {
+				t.Errorf("opts.IsCanonical(%v) = false, want true (options %+v)", got, tc.opts)
+			}
+			if tc.checkMaxCells && len(got) > tc.opts.MaxCells {
+				t.Errorf("len(normalizeCovering(%d cells)) = %d, want <= %d (options %+v)", len(orig), len(got), tc.opts.MaxCells, tc.opts)
+			}
+			gotNorm := slices.Clone(got)
+			gotNorm.Normalize()
+			if !gotNorm.Contains(orig) {
+				t.Errorf("normalized(%v).Contains(orig) = false, want true (options %+v)", got, tc.opts)
+			}
+		})
 	}
 }
 

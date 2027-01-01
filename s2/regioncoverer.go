@@ -16,6 +16,7 @@ package s2
 
 import (
 	"container/heap"
+	"slices"
 	"sort"
 )
 
@@ -455,8 +456,14 @@ func (c *coverer) normalizeCovering(covering *CellUnion) {
 		return
 	}
 	if excess*len(*covering) > 10000 {
-		rc := NewRegionCoverer()
-		(*covering) = rc.Covering(covering)
+		rc := &RegionCoverer{
+			MinLevel: c.minLevel,
+			MaxLevel: c.MaxLevel,
+			LevelMod: c.levelMod,
+			MaxCells: c.maxCells,
+		}
+		covering.Normalize()
+		*covering = rc.Covering(covering)
 		return
 	}
 
@@ -569,10 +576,10 @@ func (c *coverer) containsAllChildren(covering []CellID, id CellID) bool {
 // replaceCellsWithAncestor replaces all descendants of the given id in covering
 // with id. This requires the covering contains at least one descendant of id.
 func (c *coverer) replaceCellsWithAncestor(covering []CellID, id CellID) []CellID {
-	begin := sort.Search(len(covering), func(i int) bool { return covering[i] > id.RangeMin() })
+	begin := sort.Search(len(covering), func(i int) bool { return covering[i] >= id.RangeMin() })
 	end := sort.Search(len(covering), func(i int) bool { return covering[i] > id.RangeMax() })
 
-	return append(append(covering[:begin], id), covering[end:]...)
+	return slices.Replace(covering, begin, end, id)
 }
 
 // SimpleRegionCovering returns a set of cells at the given level that cover
