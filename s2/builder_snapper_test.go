@@ -44,6 +44,28 @@ func TestIdentitySnapper(t *testing.T) {
 
 }
 
+func TestNewCellIDSnapper(t *testing.T) {
+	cs := NewCellIDSnapper()
+
+	if cs.level != MaxLevel {
+		t.Errorf("NewCellIDSnapper().level = %d, want %d", cs.level, MaxLevel)
+	}
+	if want := cs.minSnapRadiusForLevel(MaxLevel); cs.SnapRadius() != want || !(cs.SnapRadius() > 0) {
+		t.Errorf("NewCellIDSnapper().SnapRadius() = %v, want %v (> 0)", cs.SnapRadius(), want)
+	}
+	if got := cs.MinVertexSeparation(); !(got > 0 && got <= cs.SnapRadius()) {
+		t.Errorf("NewCellIDSnapper().MinVertexSeparation() = %v, want in (0, %v]", got, cs.SnapRadius())
+	}
+	wantEdgeSep := 0.565 * s1.Angle(MinDiagMetric.Value(MaxLevel))
+	if got := cs.MinEdgeVertexSeparation(); got != wantEdgeSep || !(got > 0 && got <= cs.SnapRadius()) {
+		t.Errorf("NewCellIDSnapper().MinEdgeVertexSeparation() = %v, want %v (in (0, %v])", got, wantEdgeSep, cs.SnapRadius())
+	}
+	p := PointFromCoords(1, 2, 3)
+	if dist := p.Distance(cs.SnapPoint(p)); !(dist <= cs.SnapRadius()) {
+		t.Errorf("NewCellIDSnapper().SnapPoint(%v) moved by %v, want <= %v", p, dist, cs.SnapRadius())
+	}
+}
+
 func TestCellIDSnapperLevelToFromSnapRadius(t *testing.T) {
 	f := NewCellIDSnapper()
 	for level := 0; level <= MaxLevel; level++ {
