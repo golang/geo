@@ -213,6 +213,10 @@ type EdgeQuery struct {
 	// The current set of results of the query.
 	results []EdgeQueryResult
 
+	// resultSet deduplicates (shapeID, edgeID) entries when results is
+	// maintained as a bounded max-heap (topKSliceThreshold < maxResults < maxQueryResults).
+	resultSet map[ShapeEdgeID]struct{}
+
 	// This field is true when duplicates must be avoided explicitly. This
 	// is achieved by maintaining a separate set keyed by (shapeID, edgeID)
 	// only, and checking whether each edge is in that set before computing the
@@ -369,6 +373,47 @@ func (e *EdgeQuery) IsConservativeDistanceGreaterOrEqual(target distanceTarget, 
 	return e.IsDistanceGreater(target, limit.Expanded(-minUpdateDistanceMaxError(limit)))
 }
 
+const (
+	// topKSliceThreshold is the maxResults cutoff at or below which EdgeQuery keeps
+	// results in a sorted slice (zero extra map allocations) rather than a
+	// bounded max-heap with a deduplication map.
+	topKSliceThreshold = 64
+
+	// Compile-time invariants ensuring 1 < topKSliceThreshold < maxQueryResults
+	// so the single, sorted-slice, bounded max-heap, and unbounded regimes are
+	// strictly ordered and non-overlapping.
+	_ uint = topKSliceThreshold - 2
+	_ uint = maxQueryResults - topKSliceThreshold - 1
+)
+
+type resultStorageMode uint8
+
+const (
+	resultModeNone resultStorageMode = iota
+	resultModeSingle
+	resultModeSortedSlice
+	resultModeMaxHeap
+	resultModeUnbounded
+)
+
+// resultModeFor classifies how EdgeQuery stores and deduplicates results for
+// the given maxResults bound. Sharing one classifier across findEdgesInternal,
+// addResult, and findEdges keeps all phases consistent.
+func resultModeFor(maxResults int) resultStorageMode {
+	switch {
+	case maxResults < 1:
+		return resultModeNone
+	case maxResults >= maxQueryResults:
+		return resultModeUnbounded
+	case maxResults == 1:
+		return resultModeSingle
+	case maxResults <= topKSliceThreshold:
+		return resultModeSortedSlice
+	default:
+		return resultModeMaxHeap
+	}
+}
+
 // findEdges returns the closest edges to the given target that satisfy the given options.
 //
 // Note that if opts.includeInteriors is true, the results may include some
@@ -376,11 +421,12 @@ func (e *EdgeQuery) IsConservativeDistanceGreaterOrEqual(target distanceTarget, 
 // indexed polygon with the given shapeID.
 func (e *EdgeQuery) findEdges(target distanceTarget, opts queryOptions) []EdgeQueryResult {
 	e.findEdgesInternal(target, opts)
-	// TODO(roberts): Revisit this if there is a heap or other sorted and
-	// uniquing datastructure we can use instead of just a slice.
-	e.results = sortAndUniqueResults(e.results)
-	if len(e.results) > opts.maxResults {
-		e.results = e.results[:opts.maxResults]
+	switch resultModeFor(opts.maxResults) {
+	case resultModeUnbounded:
+		e.results = sortAndUniqueResults(e.results)
+	case resultModeMaxHeap:
+		// Results are already deduplicated and bounded to maxResults in a max-heap.
+		sort.Slice(e.results, func(i, j int) bool { return e.results[i].Less(e.results[j]) })
 	}
 	return e.results
 }
@@ -424,9 +470,16 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts queryOptions) 
 	e.testedEdges = make(map[ShapeEdgeID]uint32)
 	e.distanceLimit = target.distance().fromChordAngle(opts.distanceLimit)
 	e.results = make([]EdgeQueryResult, 0)
-
-	if e.distanceLimit == target.distance().zero() {
+	mode := resultModeFor(opts.maxResults)
+	if mode == resultModeNone || e.distanceLimit == target.distance().zero() {
 		return
+	}
+	if mode == resultModeMaxHeap {
+		if e.resultSet == nil {
+			e.resultSet = make(map[ShapeEdgeID]struct{}, min(opts.maxResults, 256))
+		} else {
+			clear(e.resultSet)
+		}
 	}
 
 	if opts.includeInteriors {
@@ -497,13 +550,99 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts queryOptions) 
 }
 
 func (e *EdgeQuery) addResult(r EdgeQueryResult) {
-	e.results = append(e.results, r)
-	if e.searchOpts.maxResults == 1 {
-		// Optimization for the common case where only the closest edge is wanted.
+	maxResults := e.searchOpts.maxResults
+	switch resultModeFor(maxResults) {
+	case resultModeSingle:
+		// Optimization for the common case where only one edge is wanted.
+		if len(e.results) == 0 {
+			e.results = append(e.results, r)
+		} else if r.Less(e.results[0]) {
+			e.results[0] = r
+		} else {
+			return
+		}
 		e.distanceLimit = r.distance.sub(e.target.distance().fromChordAngle(e.searchOpts.maxError))
+	case resultModeUnbounded:
+		e.results = append(e.results, r) // Sort and unique at end.
+	case resultModeSortedSlice:
+		// Maintain results sorted in ascending Less order without extra map allocations.
+		// Invariant: each (shapeID, edgeID) is passed with a single deterministic
+		// distance (when maxError > 0, avoidDuplicates filters repeat visits), so
+		// exact struct equality here matches ShapeEdgeID deduplication in the heap path.
+		idx := sort.Search(len(e.results), func(i int) bool {
+			return !e.results[i].Less(r)
+		})
+		if idx < len(e.results) && e.results[idx] == r {
+			return // Duplicate result.
+		}
+		if len(e.results) < maxResults {
+			e.results = append(e.results, EdgeQueryResult{})
+			copy(e.results[idx+1:], e.results[idx:])
+			e.results[idx] = r
+		} else {
+			if idx >= maxResults {
+				return
+			}
+			copy(e.results[idx+1:], e.results[idx:maxResults-1])
+			e.results[idx] = r
+		}
+		if len(e.results) == maxResults {
+			e.distanceLimit = e.results[maxResults-1].distance.sub(e.target.distance().fromChordAngle(e.searchOpts.maxError))
+		}
+	case resultModeMaxHeap:
+		// For larger bounded maxResults, maintain a max-heap in e.results (root at
+		// index 0 is the worst accepted result) with e.resultSet for O(1) dedup.
+		id := ShapeEdgeID{r.shapeID, r.edgeID}
+		if _, dup := e.resultSet[id]; dup {
+			return
+		}
+		if len(e.results) < maxResults {
+			e.resultSet[id] = struct{}{}
+			e.results = append(e.results, r)
+			resultHeapSiftUp(e.results, len(e.results)-1)
+		} else if r.Less(e.results[0]) {
+			evicted := e.results[0]
+			delete(e.resultSet, ShapeEdgeID{evicted.shapeID, evicted.edgeID})
+			e.resultSet[id] = struct{}{}
+			e.results[0] = r
+			resultHeapSiftDown(e.results, 0)
+		} else {
+			return
+		}
+		if len(e.results) == maxResults {
+			e.distanceLimit = e.results[0].distance.sub(e.target.distance().fromChordAngle(e.searchOpts.maxError))
+		}
 	}
-	// TODO(roberts): Add the other if/else cases when a different data structure
-	// is used for the results.
+}
+
+func resultHeapSiftUp(h []EdgeQueryResult, i int) {
+	for i > 0 {
+		parent := (i - 1) / 2
+		if !h[parent].Less(h[i]) {
+			break
+		}
+		h[parent], h[i] = h[i], h[parent]
+		i = parent
+	}
+}
+
+func resultHeapSiftDown(h []EdgeQueryResult, i int) {
+	n := len(h)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		largest := left
+		if right := left + 1; right < n && h[left].Less(h[right]) {
+			largest = right
+		}
+		if !h[i].Less(h[largest]) {
+			break
+		}
+		h[i], h[largest] = h[largest], h[i]
+		i = largest
+	}
 }
 
 func (e *EdgeQuery) maybeAddResult(shape Shape, shapeID, edgeID int32) {
