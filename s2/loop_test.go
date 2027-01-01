@@ -2241,6 +2241,129 @@ func BenchmarkLoopContainsPoint(b *testing.B) {
 	}
 }
 
+func TestLoopSurfaceIntegralGreaterThan4Pi(t *testing.T) {
+	// Port of C++ S2LoopMeasures.GetSurfaceIntegralGreaterThan4Pi.
+	// This valid 5-vertex simple loop has an unreduced surface integral > 4*pi;
+	// omitting math.Remainder causes Loop.Area() to return 0 instead of ~pi.
+	loop := LoopFromPoints([]Point{
+		PointFromCoords(1, 0, 0),
+		PointFromCoords(0, 1, 1e-150),
+		PointFromCoords(-1, -2, 0),
+		PointFromCoords(-1, 0, 1e-50),
+		PointFromCoords(0, 0, 1),
+	})
+	if err := loop.Validate(); err != nil {
+		t.Fatalf("5-vertex >4*pi loop Validate() = %v, want nil", err)
+	}
+	if got, wantMin := loop.surfaceIntegralFloat64(SignedArea), 4*math.Pi+0.1; got <= wantMin {
+		t.Errorf("5-vertex >4*pi loop surfaceIntegralFloat64(SignedArea) = %v, want > %v", got, wantMin)
+	}
+	gotArea := loop.Area()
+	wantTurningArea := 2*math.Pi - loop.TurningAngle()
+	if diff := math.Abs(gotArea - wantTurningArea); diff > loop.turningAngleMaxError() {
+		t.Errorf("5-vertex >4*pi loop Area() = %v, want %v within %v (diff %v)", gotArea, wantTurningArea, loop.turningAngleMaxError(), diff)
+	}
+	if diff := math.Abs(gotArea - math.Pi); diff > 1e-12 {
+		t.Errorf("5-vertex >4*pi loop Area() = %v, want %v within 1e-12 (diff %v)", gotArea, math.Pi, diff)
+	}
+}
+
+func TestLoopSurfaceIntegralLessThanNeg4Pi(t *testing.T) {
+	// 9 repetitions of a CW octant away from the poles produce an unreduced
+	// surface integral of -9*pi/2 (< -4*pi), exercising negative modulo
+	// reduction and the area += 4*pi shift.
+	cwOctant := []Point{
+		PointFromCoords(1, 0, 0),
+		PointFromCoords(0, math.Sqrt2/2, math.Sqrt2/2),
+		PointFromCoords(0, math.Sqrt2/2, -math.Sqrt2/2),
+	}
+	const reps = 9
+	verts := make([]Point, 0, len(cwOctant)*reps)
+	for range reps {
+		verts = append(verts, cwOctant...)
+	}
+	loop := LoopFromPoints(verts)
+	if got, wantMax := loop.surfaceIntegralFloat64(SignedArea), -4*math.Pi-0.1; got >= wantMax {
+		t.Fatalf("9x CW octant surfaceIntegralFloat64(SignedArea) = %v, want < %v", got, wantMax)
+	}
+	const wantArea = 7 * math.Pi / 2
+	if got := loop.Area(); math.Abs(got-wantArea) > 1e-12 {
+		t.Errorf("9x CW octant Area() = %v, want %v within 1e-12", got, wantArea)
+	}
+}
+
+func TestLoopAreaKahanErrorAccumulation(t *testing.T) {
+	// Port of C++ GetSignedArea.ErrorAccumulation.
+	// Half-octant triangle of exact area pi/4 repeated kIters times (wraps every 16 loops).
+	tri := []Point{
+		PointFromCoords(1, 0, 0),
+		PointFromCoords(math.Sqrt2/2, math.Sqrt2/2, 0),
+		PointFromCoords(0, 0, 1),
+	}
+	const (
+		kIters       = 100001
+		expectedArea = math.Pi / 4
+	)
+	verts := make([]Point, 0, 3*kIters)
+	for range kIters {
+		verts = append(verts, tri...)
+	}
+	loop := LoopFromPoints(verts)
+	gotArea := loop.Area()
+	allowedError := 2 * machineEpsilon64 * (float64(kIters) * expectedArea)
+	if diff := math.Abs(gotArea - expectedArea); diff > allowedError {
+		t.Errorf("half-octant loop (%d repetitions) Area() = %v, want %v within %v (diff %v)", kIters, gotArea, expectedArea, allowedError, diff)
+	}
+}
+
+func TestLoopAreaNonNegativeZero(t *testing.T) {
+	// Valid normalized zero-area loops must return +0.0 (never -0.0).
+	collinear := LoopFromPoints([]Point{
+		PointFromCoords(1, 0, 0),
+		PointFromCoords(1, 1, 0),
+		PointFromCoords(0, 1, 0),
+	})
+	collinear.Normalize()
+
+	// 8 repetitions of a CW octant away from the poles yield an exact surface
+	// integral of -4*pi (whose math.Remainder(..., 4*pi) is -0.0) while
+	// remaining normalized (v1=(1,0,0) has AngleContainsVertex==false, so
+	// originInside stays false and longitude span is pi/2 < pi), directly
+	// exercising the -0.0 canonicalization branch in Loop.Area.
+	cwOctant := []Point{
+		PointFromCoords(0, -math.Sqrt2/2, math.Sqrt2/2),
+		PointFromCoords(1, 0, 0),
+		PointFromCoords(0, -math.Sqrt2/2, -math.Sqrt2/2),
+	}
+	neg4PiVerts := make([]Point, 0, len(cwOctant)*8)
+	for range 8 {
+		neg4PiVerts = append(neg4PiVerts, cwOctant...)
+	}
+	neg4Pi := LoopFromPoints(neg4PiVerts)
+	raw := neg4Pi.surfaceIntegralFloat64(SignedArea)
+	rem := math.Remainder(raw, 4*math.Pi)
+	if !neg4Pi.IsNormalized() || rem != 0 || !math.Signbit(rem) {
+		t.Fatalf("8x CW octant preconditions failed: IsNormalized()=%v, raw=%v, Remainder(raw, 4*pi)=%v (signbit=%v)",
+			neg4Pi.IsNormalized(), raw, rem, math.Signbit(rem))
+	}
+
+	tests := []struct {
+		name string
+		loop *Loop
+	}{
+		{name: "empty", loop: EmptyLoop()},
+		{name: "degenerate_collinear_normalized", loop: collinear},
+		{name: "negative_4pi_multiple", loop: neg4Pi},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.loop.Area(); got != 0 || math.Signbit(got) {
+				t.Errorf("%s loop Area() = %v (signbit=%v), want +0.0", tc.name, got, math.Signbit(got))
+			}
+		})
+	}
+}
+
 // TODO(rsned): Differences from C++
 // TEST_F(S2LoopTestBase, CompressedEncodedLoopDecodesApproxEqual) {
 // TEST_F(S2LoopTestBase, DistanceMethods) {

@@ -1048,7 +1048,15 @@ func (l *Loop) surfaceIntegralFloat64(f func(a, b, c Point) float64) float64 {
 	// reduced further if desired.
 	const maxLength = math.Pi - 1e-5
 
-	var sum float64
+	// Accumulate with classic branchless Kahan summation, matching C++
+	// s2loop_measures.h (internal::KahanSum).
+	var sum, compensation float64
+	kahanAdd := func(x float64) {
+		y := x - compensation
+		t := sum + y
+		compensation = (t - sum) - y
+		sum = t
+	}
 	origin := l.Vertex(0)
 	for i := 1; i+1 < len(l.vertices); i++ {
 		// Let V_i be vertex(i), let O be the current origin, and let length(A,B)
@@ -1081,18 +1089,18 @@ func (l *Loop) surfaceIntegralFloat64(f func(a, b, c Point) float64) float64 {
 				origin = Point{l.Vertex(0).Cross(oldOrigin.Vector)}
 
 				// Advance the edge (V_0,O) to (V_0,O').
-				sum += f(l.Vertex(0), oldOrigin, origin)
+				kahanAdd(f(l.Vertex(0), oldOrigin, origin))
 			}
 			// Advance the edge (O,V_i) to (O',V_i).
-			sum += f(oldOrigin, l.Vertex(i), origin)
+			kahanAdd(f(oldOrigin, l.Vertex(i), origin))
 		}
 		// Advance the edge (O,V_i) to (O,V_i+1).
-		sum += f(origin, l.Vertex(i), l.Vertex(i+1))
+		kahanAdd(f(origin, l.Vertex(i), l.Vertex(i+1)))
 	}
 	// If the origin is not V_0, we need to sum one more triangle.
 	if origin != l.Vertex(0) {
 		// Advance the edge (O,V_n-1) to (O,V_0).
-		sum += f(origin, l.Vertex(len(l.vertices)-1), l.Vertex(0))
+		kahanAdd(f(origin, l.Vertex(len(l.vertices)-1), l.Vertex(0)))
 	}
 	return sum
 }
@@ -1215,16 +1223,14 @@ func (l *Loop) Area() float64 {
 	// every triangle.
 	maxError := l.turningAngleMaxError()
 
-	// The signed area should be between approximately -4*pi and 4*pi.
+	// The surface integral is only correct modulo 4*pi; reduce to [-2*pi, 2*pi]
+	// (matching C++ s2loop_measures.cc) before shifting to [0, 4*pi].
+	area = math.Remainder(area, 4*math.Pi)
 	if area < 0 {
 		// We have computed the negative of the area of the loop exterior.
 		area += 4 * math.Pi
-	}
-
-	if area > 4*math.Pi {
-		area = 4 * math.Pi
-	}
-	if area < 0 {
+	} else if area == 0 {
+		// Canonicalize -0.0 (e.g. from math.Remainder(-4*math.Pi, 4*math.Pi)).
 		area = 0
 	}
 
