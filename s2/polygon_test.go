@@ -19,7 +19,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"math/rand"
 	"reflect"
 	"runtime"
 	"testing"
@@ -373,7 +372,7 @@ func shuffleLoops(loops []*Loop) {
 	n := len(loops)
 	for i := range n {
 		// choose index uniformly in [i, n-1]
-		r := i + rand.Intn(n-i)
+		r := i + randomUniformInt(n-i)
 		loops[r], loops[i] = loops[i], loops[r]
 	}
 }
