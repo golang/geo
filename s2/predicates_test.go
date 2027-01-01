@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/rand"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -1278,6 +1279,384 @@ func BenchmarkRobustSignNearCollinear(b *testing.B) {
 	for b.Loop() {
 		RobustSign(poA, poB, poC)
 	}
+}
+
+func BenchmarkRobustSign(b *testing.B) {
+	const batchSize = 256
+	const maxAttempts = batchSize * 100
+	type triple struct {
+		a, b, c Point
+	}
+
+	b.Run("case=triage", func(b *testing.B) {
+		rng := rand.New(rand.NewSource(1))
+		triples := make([]triple, 0, batchSize)
+		for attempts := 0; len(triples) < batchSize && attempts < maxAttempts; attempts++ {
+			pa, pb, pc := randomPoint(rng), randomPoint(rng), randomPoint(rng)
+			if triageSign(pa, pb, pc) != Indeterminate {
+				triples = append(triples, triple{a: pa, b: pb, c: pc})
+			}
+		}
+		if len(triples) < batchSize {
+			b.Fatalf("BenchmarkRobustSign/case=triage: generated %d/%d triples with triageSign != Indeterminate", len(triples), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			t := triples[i&(batchSize-1)]
+			RobustSign(t.a, t.b, t.c)
+			i++
+		}
+	})
+
+	b.Run("case=nearCollinearStable", func(b *testing.B) {
+		rng := rand.New(rand.NewSource(2))
+		triples := make([]triple, 0, batchSize)
+		for attempts := 0; len(triples) < batchSize && attempts < maxAttempts; attempts++ {
+			f := randomFrameAtPoint(randomPoint(rng), rng)
+			pa := f.col(0)
+			pb := Point{pa.Add(f.col(1).Mul(1e-6)).Normalize()}
+			pc := Point{pa.Add(f.col(1).Mul(0.5e-6)).Add(f.col(2).Mul(1e-13)).Normalize()}
+			if triageSign(pa, pb, pc) == Indeterminate && stableSign(pa, pb, pc) != Indeterminate {
+				triples = append(triples, triple{a: pa, b: pb, c: pc})
+			}
+		}
+		if len(triples) < batchSize {
+			b.Fatalf("BenchmarkRobustSign/case=nearCollinearStable: generated %d/%d triples isolating stableSign", len(triples), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			t := triples[i&(batchSize-1)]
+			RobustSign(t.a, t.b, t.c)
+			i++
+		}
+	})
+
+	b.Run("case=exact", func(b *testing.B) {
+		// Midpoint of two well-separated unit vectors lies within ~1 ULP of
+		// span(pa, pb), so both triageSign and stableSign return Indeterminate
+		// while exactSign resolves the non-zero determinant with non-zero coords.
+		rng := rand.New(rand.NewSource(3))
+		triples := make([]triple, 0, batchSize)
+		for attempts := 0; len(triples) < batchSize && attempts < maxAttempts; attempts++ {
+			pa := randomPoint(rng)
+			pb := randomPoint(rng)
+			pc := Point{pa.Add(pb.Vector).Normalize()}
+			if triageSign(pa, pb, pc) == Indeterminate && stableSign(pa, pb, pc) == Indeterminate && exactSign(pa, pb, pc, false) != Indeterminate {
+				triples = append(triples, triple{a: pa, b: pb, c: pc})
+			}
+		}
+		if len(triples) < batchSize {
+			b.Fatalf("BenchmarkRobustSign/case=exact: generated %d/%d triples isolating exactSign", len(triples), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			t := triples[i&(batchSize-1)]
+			RobustSign(t.a, t.b, t.c)
+			i++
+		}
+	})
+
+	b.Run("case=symbolic", func(b *testing.B) {
+		// Three distinct points in the plane X == Y have non-zero coordinates
+		// and two bit-identical columns, yielding an exact zero determinant and
+		// forcing symbolic perturbation.
+		triples := make([]triple, 0, batchSize)
+		for idx := range batchSize {
+			z := 0.5 + float64(idx+1)/float64(batchSize)
+			pa := PointFromCoords(1, 1, 2)
+			pb := PointFromCoords(2, 2, 1)
+			pc := PointFromCoords(1, 1, z)
+			triage := triageSign(pa, pb, pc)
+			stable := stableSign(pa, pb, pc)
+			exact := exactSign(pa, pb, pc, false)
+			if triage != Indeterminate || stable != Indeterminate || exact != Indeterminate {
+				b.Fatalf("BenchmarkRobustSign/case=symbolic[%d]: (triage, stable, exact) = (%v, %v, %v), want all Indeterminate", idx, triage, stable, exact)
+			}
+			triples = append(triples, triple{a: pa, b: pb, c: pc})
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			t := triples[i&(batchSize-1)]
+			RobustSign(t.a, t.b, t.c)
+			i++
+		}
+	})
+}
+
+func BenchmarkCompareDistances(b *testing.B) {
+	const batchSize = 256
+	const maxAttempts = batchSize * 100
+	type triple struct {
+		x, a, b Point
+	}
+
+	b.Run("case=cos", func(b *testing.B) {
+		rng := rand.New(rand.NewSource(1))
+		triples := make([]triple, 0, batchSize)
+		for attempts := 0; len(triples) < batchSize && attempts < maxAttempts; attempts++ {
+			x, pa, pb := randomPoint(rng), randomPoint(rng), randomPoint(rng)
+			if triageCompareCosDistances(x, pa, pb) != 0 {
+				triples = append(triples, triple{x: x, a: pa, b: pb})
+			}
+		}
+		if len(triples) < batchSize {
+			b.Fatalf("BenchmarkCompareDistances/case=cos: generated %d/%d triples with triageCompareCosDistances != 0", len(triples), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			t := triples[i&(batchSize-1)]
+			CompareDistances(t.x, t.a, t.b)
+			i++
+		}
+	})
+
+	b.Run("case=sin2", func(b *testing.B) {
+		rng := rand.New(rand.NewSource(2))
+		triples := make([]triple, 0, batchSize)
+		for attempts := 0; len(triples) < batchSize && attempts < maxAttempts; attempts++ {
+			f := randomFrameAtPoint(randomPoint(rng), rng)
+			x := f.col(0)
+			pa := Point{x.Add(f.col(1).Mul(1e-9)).Normalize()}
+			pb := Point{x.Add(f.col(2).Mul(1.1e-9)).Normalize()}
+			if triageCompareCosDistances(x, pa, pb) == 0 && triageCompareSin2Distances(x, pa, pb) != 0 {
+				triples = append(triples, triple{x: x, a: pa, b: pb})
+			}
+		}
+		if len(triples) < batchSize {
+			b.Fatalf("BenchmarkCompareDistances/case=sin2: generated %d/%d triples isolating triageCompareSin2Distances", len(triples), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			t := triples[i&(batchSize-1)]
+			CompareDistances(t.x, t.a, t.b)
+			i++
+		}
+	})
+
+	b.Run("case=exact", func(b *testing.B) {
+		// Pick points at ~60 degrees from x (cosAX ≈ cosBX ≈ 0.5, strictly
+		// positive and <= 1/sqrt(2)) within the cos-triage error band so
+		// CompareDistances skips sin2 triage and runs the full exact squaring
+		// and Norm2 path in exactCompareDistances.
+		rng := rand.New(rand.NewSource(3))
+		f := randomFrameAtPoint(PointFromCoords(1, 2, 3), rng)
+		x := f.col(0)
+		sin60 := math.Sqrt(3) / 2
+		pa := Point{x.Mul(0.5).Add(f.col(1).Mul(sin60)).Normalize()}
+		pb := Point{x.Mul(0.5 + machineEpsilon64).Add(f.col(2).Mul(sin60)).Normalize()}
+		cosAX := pa.Dot(x.Vector)
+		cosBX := pb.Dot(x.Vector)
+		if cosAX <= 0 || cosBX <= 0 || cosAX > 1/math.Sqrt2 || cosBX > 1/math.Sqrt2 {
+			b.Fatalf("BenchmarkCompareDistances/case=exact: cosAX=%g cosBX=%g, want both in (0, 1/sqrt(2)]", cosAX, cosBX)
+		}
+		triage := triageCompareCosDistances(x, pa, pb)
+		exact := exactCompareDistances(
+			r3.PreciseVectorFromVector(x.Vector),
+			r3.PreciseVectorFromVector(pa.Vector),
+			r3.PreciseVectorFromVector(pb.Vector),
+		)
+		if triage != 0 || exact == 0 {
+			b.Fatalf("BenchmarkCompareDistances/case=exact: triage=%d exact=%d, want triage=0 and exact!=0", triage, exact)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			CompareDistances(x, pa, pb)
+		}
+	})
+
+	b.Run("case=symbolic", func(b *testing.B) {
+		// Non-zero-coordinate symmetric pair at ~62 degrees from x so cosAX ==
+		// cosBX > 0 (<= 1/sqrt(2)) and exactCompareDistances runs its full
+		// squaring path before returning 0 and falling back to symbolic.
+		x := PointFromCoords(1, 1, 1)
+		pa := PointFromCoords(1, 2, -1)
+		pb := PointFromCoords(2, 1, -1)
+		triage := triageCompareCosDistances(x, pa, pb)
+		exact := exactCompareDistances(
+			r3.PreciseVectorFromVector(x.Vector),
+			r3.PreciseVectorFromVector(pa.Vector),
+			r3.PreciseVectorFromVector(pb.Vector),
+		)
+		if triage != 0 || exact != 0 {
+			b.Fatalf("BenchmarkCompareDistances/case=symbolic: triage=%d exact=%d, want both 0", triage, exact)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			CompareDistances(x, pa, pb)
+		}
+	})
+}
+
+func BenchmarkCompareDistance(b *testing.B) {
+	const batchSize = 256
+	const maxAttempts = batchSize * 100
+	type item struct {
+		x, y Point
+		r    s1.ChordAngle
+	}
+
+	b.Run("case=far", func(b *testing.B) {
+		rng := rand.New(rand.NewSource(1))
+		items := make([]item, 0, batchSize)
+		for attempts := 0; len(items) < batchSize && attempts < maxAttempts; attempts++ {
+			x, y := randomPoint(rng), randomPoint(rng)
+			r := s1.ChordAngleFromAngle(s1.Angle(randomUniformFloat64(0.1, math.Pi-0.1, rng)))
+			if triageCompareCosDistance(x, y, float64(r)) != 0 {
+				items = append(items, item{x: x, y: y, r: r})
+			}
+		}
+		if len(items) < batchSize {
+			b.Fatalf("BenchmarkCompareDistance/case=far: generated %d/%d items with triageCompareCosDistance != 0", len(items), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			it := items[i&(batchSize-1)]
+			CompareDistance(it.x, it.y, it.r)
+			i++
+		}
+	})
+
+	b.Run("case=sin2", func(b *testing.B) {
+		rng := rand.New(rand.NewSource(2))
+		items := make([]item, 0, batchSize)
+		for attempts := 0; len(items) < batchSize && attempts < maxAttempts; attempts++ {
+			f := randomFrameAtPoint(randomPoint(rng), rng)
+			x := f.col(0)
+			y := Point{x.Add(f.col(1).Mul(1e-9)).Normalize()}
+			r := s1.ChordAngleFromAngle(s1.Angle(1.1e-9))
+			if triageCompareCosDistance(x, y, float64(r)) == 0 && triageCompareSin2Distance(x, y, float64(r)) != 0 {
+				items = append(items, item{x: x, y: y, r: r})
+			}
+		}
+		if len(items) < batchSize {
+			b.Fatalf("BenchmarkCompareDistance/case=sin2: generated %d/%d items isolating triageCompareSin2Distance", len(items), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			it := items[i&(batchSize-1)]
+			CompareDistance(it.x, it.y, it.r)
+			i++
+		}
+	})
+
+	b.Run("case=nearTieExact", func(b *testing.B) {
+		// Exact 60-degree angle with non-zero coords: fails float64 triage and
+		// skips sin2 triage (r > ca45Degrees) to hit exactCompareDistance.
+		x := PointFromCoords(1, 2, 1)
+		y := PointFromCoords(2, 1, -1)
+		r := s1.ChordAngleFromSquaredLength(1)
+		if r <= ca45Degrees {
+			b.Fatalf("BenchmarkCompareDistance/case=nearTieExact: r = %v, want > ca45Degrees (%v)", r, ca45Degrees)
+		}
+		if got := triageCompareCosDistance(x, y, float64(r)); got != 0 {
+			b.Fatalf("BenchmarkCompareDistance/case=nearTieExact: triageCompareCosDistance = %d, want 0", got)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			CompareDistance(x, y, r)
+		}
+	})
+
+	b.Run("case=zeroSamePoint", func(b *testing.B) {
+		// Tracks the missing fast path for identical points at r == 0 on master.
+		rng := rand.New(rand.NewSource(3))
+		pts := make([]Point, batchSize)
+		for i := range pts {
+			pts[i] = randomPoint(rng)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			p := pts[i&(batchSize-1)]
+			CompareDistance(p, p, 0)
+			i++
+		}
+	})
+}
+
+func BenchmarkSignDotProd(b *testing.B) {
+	const batchSize = 256
+	const maxAttempts = batchSize * 100
+	type pair struct {
+		a, b Point
+	}
+
+	b.Run("case=double", func(b *testing.B) {
+		rng := rand.New(rand.NewSource(1))
+		pairs := make([]pair, 0, batchSize)
+		for attempts := 0; len(pairs) < batchSize && attempts < maxAttempts; attempts++ {
+			pa, pb := randomPoint(rng), randomPoint(rng)
+			if triageSignDotProd(pa, pb) != 0 {
+				pairs = append(pairs, pair{a: pa, b: pb})
+			}
+		}
+		if len(pairs) < batchSize {
+			b.Fatalf("BenchmarkSignDotProd/case=double: generated %d/%d pairs with triageSignDotProd != 0", len(pairs), batchSize)
+		}
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			p := pairs[i&(batchSize-1)]
+			SignDotProd(p.a, p.b)
+			i++
+		}
+	})
+
+	b.Run("case=exact", func(b *testing.B) {
+		pa := PointFromCoords(1, 2, 3)
+		pb := PointFromCoords(1, 1, -1)
+		if pa.X == 0 || pa.Y == 0 || pa.Z == 0 || pb.X == 0 || pb.Y == 0 || pb.Z == 0 {
+			b.Fatalf("BenchmarkSignDotProd/case=exact: expected all 6 coords non-zero, got pa=%v pb=%v", pa, pb)
+		}
+		if got := triageSignDotProd(pa, pb); got != 0 {
+			b.Fatalf("BenchmarkSignDotProd/case=exact: triageSignDotProd = %d, want 0", got)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			SignDotProd(pa, pb)
+		}
+	})
+}
+
+func BenchmarkCircleEdgeIntersectionOrdering(b *testing.B) {
+	cell1 := CellFromCellID(CellIDFromToken("1ac"))
+	cellb := CellFromCellID(CellIDFromToken("104"))
+	e2 := cell1.EdgeRaw(2)
+	e1 := cell1.EdgeRaw(1)
+	c1 := cell1.Center()
+	cb := cellb.Center()
+	yeps := r3.Vector{X: 0, Y: epsilon, Z: 0}
+
+	b.Run("case=double", func(b *testing.B) {
+		v3 := cellb.Vertex(3)
+		v2 := cellb.Vertex(2)
+		if got := triageIntersectionOrdering(c1, v3, c1, v2, e2, e1); got == 0 {
+			b.Fatalf("BenchmarkCircleEdgeIntersectionOrdering/case=double: triageIntersectionOrdering = %d, want != 0", got)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			CircleEdgeIntersectionOrdering(c1, v3, c1, v2, e2, e1)
+		}
+	})
+
+	b.Run("case=exact", func(b *testing.B) {
+		bp := Point{cb.Add(yeps)}
+		if got := triageIntersectionOrdering(c1, bp, c1, cb, e2, e1); got != 0 {
+			b.Fatalf("BenchmarkCircleEdgeIntersectionOrdering/case=exact: triageIntersectionOrdering = %d, want 0", got)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			CircleEdgeIntersectionOrdering(c1, bp, c1, cb, e2, e1)
+		}
+	})
 }
 
 // TODO(rsned): Differences from C++
