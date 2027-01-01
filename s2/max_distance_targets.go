@@ -20,43 +20,14 @@ import (
 	"github.com/golang/geo/s1"
 )
 
-// maxDistance implements distance as the supplementary distance (Pi - x) to find
-// results that are the furthest using the distance related algorithms.
-type maxDistance s1.ChordAngle
-
-func (m maxDistance) chordAngle() s1.ChordAngle { return s1.ChordAngle(m) }
-func (m maxDistance) zero() distance            { return maxDistance(s1.StraightChordAngle) }
-func (m maxDistance) negative() distance        { return maxDistance(s1.InfChordAngle()) }
-func (m maxDistance) infinity() distance        { return maxDistance(s1.NegativeChordAngle) }
-func (m maxDistance) less(other distance) bool  { return m.chordAngle() > other.chordAngle() }
-func (m maxDistance) sub(other distance) distance {
-	return maxDistance(m.chordAngle() + other.chordAngle())
-}
-func (m maxDistance) chordAngleBound() s1.ChordAngle {
-	return s1.StraightChordAngle - m.chordAngle()
-}
-func (m maxDistance) updateDistance(dist distance) (distance, bool) {
-	if dist.less(m) {
-		m = maxDistance(dist.chordAngle())
-		return m, true
-	}
-	return m, false
-}
-
-func (m maxDistance) fromChordAngle(o s1.ChordAngle) distance {
-	return maxDistance(o)
-}
-
 // MaxDistanceToPointTarget is used for computing the maximum distance to a Point.
 type MaxDistanceToPointTarget struct {
 	point Point
-	dist  distance
 }
 
 // NewMaxDistanceToPointTarget returns a new target for the given Point.
 func NewMaxDistanceToPointTarget(point Point) *MaxDistanceToPointTarget {
-	m := maxDistance(0)
-	return &MaxDistanceToPointTarget{point: point, dist: &m}
+	return &MaxDistanceToPointTarget{point: point}
 }
 
 func (m *MaxDistanceToPointTarget) capBound() Cap {
@@ -91,18 +62,16 @@ func (m *MaxDistanceToPointTarget) visitContainingShapes(index *ShapeIndex, v sh
 
 func (m *MaxDistanceToPointTarget) setMaxError(maxErr s1.ChordAngle) bool { return false }
 func (m *MaxDistanceToPointTarget) maxBruteForceIndexSize() int           { return 30 }
-func (m *MaxDistanceToPointTarget) distance() distance                    { return m.dist }
+func (m *MaxDistanceToPointTarget) distance() distance                    { return maxDistance(0) }
 
 // MaxDistanceToEdgeTarget is used for computing the maximum distance to an Edge.
 type MaxDistanceToEdgeTarget struct {
-	e    Edge
-	dist distance
+	e Edge
 }
 
 // NewMaxDistanceToEdgeTarget returns a new target for the given Edge.
 func NewMaxDistanceToEdgeTarget(e Edge) *MaxDistanceToEdgeTarget {
-	m := maxDistance(0)
-	return &MaxDistanceToEdgeTarget{e: e, dist: m}
+	return &MaxDistanceToEdgeTarget{e: e}
 }
 
 // capBound returns a Cap that bounds the antipode of the target. (This
@@ -149,18 +118,16 @@ func (m *MaxDistanceToEdgeTarget) visitContainingShapes(index *ShapeIndex, v sha
 
 func (m *MaxDistanceToEdgeTarget) setMaxError(maxErr s1.ChordAngle) bool { return false }
 func (m *MaxDistanceToEdgeTarget) maxBruteForceIndexSize() int           { return 30 }
-func (m *MaxDistanceToEdgeTarget) distance() distance                    { return m.dist }
+func (m *MaxDistanceToEdgeTarget) distance() distance                    { return maxDistance(0) }
 
 // MaxDistanceToCellTarget is used for computing the maximum distance to a Cell.
 type MaxDistanceToCellTarget struct {
 	cell Cell
-	dist distance
 }
 
 // NewMaxDistanceToCellTarget returns a new target for the given Cell.
 func NewMaxDistanceToCellTarget(cell Cell) *MaxDistanceToCellTarget {
-	m := maxDistance(0)
-	return &MaxDistanceToCellTarget{cell: cell, dist: m}
+	return &MaxDistanceToCellTarget{cell: cell}
 }
 
 func (m *MaxDistanceToCellTarget) capBound() Cap {
@@ -189,21 +156,18 @@ func (m *MaxDistanceToCellTarget) visitContainingShapes(index *ShapeIndex, v sha
 
 func (m *MaxDistanceToCellTarget) setMaxError(maxErr s1.ChordAngle) bool { return false }
 func (m *MaxDistanceToCellTarget) maxBruteForceIndexSize() int           { return 30 }
-func (m *MaxDistanceToCellTarget) distance() distance                    { return m.dist }
+func (m *MaxDistanceToCellTarget) distance() distance                    { return maxDistance(0) }
 
 // MaxDistanceToShapeIndexTarget is used for computing the maximum distance to a ShapeIndex.
 type MaxDistanceToShapeIndexTarget struct {
 	index *ShapeIndex
 	query *EdgeQuery
-	dist  distance
 }
 
 // NewMaxDistanceToShapeIndexTarget returns a new target for the given ShapeIndex.
 func NewMaxDistanceToShapeIndexTarget(index *ShapeIndex) *MaxDistanceToShapeIndexTarget {
-	m := maxDistance(0)
 	return &MaxDistanceToShapeIndexTarget{
 		index: index,
-		dist:  m,
 		query: NewFurthestEdgeQuery(index, NewFurthestEdgeQueryOptions()),
 	}
 }
@@ -292,7 +256,7 @@ func (m *MaxDistanceToShapeIndexTarget) setMaxError(maxErr s1.ChordAngle) bool {
 	return true
 }
 func (m *MaxDistanceToShapeIndexTarget) maxBruteForceIndexSize() int { return 30 }
-func (m *MaxDistanceToShapeIndexTarget) distance() distance          { return m.dist }
+func (m *MaxDistanceToShapeIndexTarget) distance() distance          { return maxDistance(0) }
 func (m *MaxDistanceToShapeIndexTarget) setIncludeInteriors(b bool) {
 	m.query.opts.includeInteriors = b
 }

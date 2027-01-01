@@ -27,8 +27,8 @@ const maxQueryResults = math.MaxInt32
 // is handled within each Query type. All of the exported methods accept user
 // supplied sets of options to set or adjust as necessary.
 //
-// Several of the defaults depend on the distance interface type being used
-// (e.g. minDistance, maxDistance, etc.)
+// Several of the defaults depend on the distance polarity being used
+// (e.g. minDistance, maxDistance).
 //
 // If a user sets an option value that a given query type doesn't use, it is ignored.
 type queryOptions struct {

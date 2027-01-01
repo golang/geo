@@ -23,7 +23,7 @@ import (
 )
 
 func TestDistanceTargetMaxCellTargetCapBound(t *testing.T) {
-	var md maxDistance
+	md := maxDistance(0)
 	zero := md.zero()
 
 	for range 100 {
@@ -88,7 +88,7 @@ func TestDistanceTargetMaxCellTargetUpdateDistance(t *testing.T) {
 }
 
 func TestDistanceTargetMaxCellTargetUpdateDistanceToCellAntipodal(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	p := parsePoint("0:0")
 	targetCell := CellFromCellID(cellIDFromPoint(p))
@@ -111,7 +111,7 @@ func TestDistanceTargetMaxCellTargetUpdateDistanceToCellAntipodal(t *testing.T) 
 }
 
 func TestDistanceTargetMaxCellTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	targetCell := CellFromCellID(cellIDFromPoint(parsePoint("0:1")))
 	target := NewMaxDistanceToCellTarget(targetCell)
@@ -130,7 +130,7 @@ func TestDistanceTargetMaxCellTargetUpdateDistanceToCellWhenEqual(t *testing.T) 
 }
 
 func TestDistanceTargetMaxCellTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	targetCell := CellFromCellID(cellIDFromPoint(parsePoint("0:1")))
 	target := NewMaxDistanceToCellTarget(targetCell)
@@ -222,7 +222,7 @@ func TestDistanceTargetMaxPointTargetUpdateDistance(t *testing.T) {
 }
 
 func TestDistanceTargetMaxPointTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	target := NewMaxDistanceToPointTarget(parsePoint("1:0"))
 	dist := maxDist.infinity()
@@ -240,7 +240,7 @@ func TestDistanceTargetMaxPointTargetUpdateDistanceToCellWhenEqual(t *testing.T)
 }
 
 func TestDistanceTargetMaxPointTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	// Verifies that UpdateDistance only returns true when the new distance
 	// is less than the old distance (not less than or equal to).
@@ -344,7 +344,7 @@ func TestDistanceTargetMaxEdgeTargetUpdateDistance(t *testing.T) {
 }
 
 func TestDistanceTargetMaxEdgeTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	targetEdge := parsePoints("1:0, 1:1")
 	target := NewMaxDistanceToEdgeTarget(Edge{targetEdge[0], targetEdge[1]})
@@ -363,7 +363,7 @@ func TestDistanceTargetMaxEdgeTargetUpdateDistanceToCellWhenEqual(t *testing.T) 
 }
 
 func TestDistanceTargetMaxEdgeTargetUpdateDistanceToEdgeAntipodal(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	targetPts := parsePoints("0:89, 0:91")
 	targetEdge := Edge{targetPts[0], targetPts[1]}
@@ -384,7 +384,7 @@ func TestDistanceTargetMaxEdgeTargetUpdateDistanceToEdgeAntipodal(t *testing.T) 
 }
 
 func TestDistanceTargetMaxEdgeTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	targetEdge := parsePoints("1:0, 1:1")
 	target := NewMaxDistanceToEdgeTarget(Edge{targetEdge[0], targetEdge[1]})
@@ -421,7 +421,7 @@ func TestDistanceTargetMaxEdgeTargetVisitContainingShapes(t *testing.T) {
 }
 
 func TestDistanceTargetMaxShapeIndexTargetCapBound(t *testing.T) {
-	var md maxDistance
+	md := maxDistance(0)
 	zero := md.zero()
 	inf := md.infinity()
 
@@ -450,7 +450,7 @@ func TestDistanceTargetMaxShapeIndexTargetCapBound(t *testing.T) {
 }
 
 func TestDistanceTargetMaxShapeIndexTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	index := makeShapeIndex("1:0 # #")
 	target := NewMaxDistanceToShapeIndexTarget(index)
@@ -469,7 +469,7 @@ func TestDistanceTargetMaxShapeIndexTargetUpdateDistanceToCellWhenEqual(t *testi
 }
 
 func TestDistanceTargetMaxShapeIndexTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
-	var maxDist maxDistance
+	maxDist := maxDistance(0)
 
 	index := makeShapeIndex("1:0 # #")
 	target := NewMaxDistanceToShapeIndexTarget(index)

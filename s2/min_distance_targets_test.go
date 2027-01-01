@@ -20,7 +20,7 @@ import (
 )
 
 func TestDistanceTargetMinCellTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
-	var minDist minDistance
+	minDist := minDistance(0)
 
 	targetCell := CellFromCellID(cellIDFromPoint(parsePoint("0:1")))
 	target := NewMinDistanceToCellTarget(targetCell)
@@ -39,7 +39,7 @@ func TestDistanceTargetMinCellTargetUpdateDistanceToCellWhenEqual(t *testing.T) 
 }
 
 func TestDistanceTargetMinCellTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
-	var minDist minDistance
+	minDist := minDistance(0)
 
 	targetCell := CellFromCellID(cellIDFromPoint(parsePoint("0:1")))
 	target := NewMinDistanceToCellTarget(targetCell)
@@ -84,7 +84,7 @@ func TestDistanceTargetMinCellTargetVisitContainingShapes(t *testing.T) {
 func TestDistanceTargetMinCellUnionTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
 	// TODO(roberts): Uncomment when implemented.
 	/*
-		var minDist minDistance
+		minDist := minDistance(0)
 
 		targetCellUnion := CellUnion([]CellID{cellIDFromPoint(parsePoint("0:1"))})
 		target := NewMinDistanceToCellUnionTarget(targetCellUnion)
@@ -106,7 +106,7 @@ func TestDistanceTargetMinCellUnionTargetUpdateDistanceToCellWhenEqual(t *testin
 func TestDistanceTargetMinCellUnionTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
 	// TODO(roberts): Uncomment when implemented.
 	/*
-		var minDist minDistance
+		minDist := minDistance(0)
 
 		targetCellUnion := CellUnion([]CellID{cellIDFromPoint(parsePoint("0:1"))})
 		target := NewMinDistanceToCellUnionTarget(targetCellUnion)
@@ -149,7 +149,7 @@ func TestDistanceTargetMinCellUnionTargetVisitContainingShapes(t *testing.T) {
 }
 
 func TestDistanceTargetMinEdgeTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
-	var minDist minDistance
+	minDist := minDistance(0)
 
 	targetEdge := parsePoints("1:0, 1:1")
 	target := NewMinDistanceToEdgeTarget(Edge{targetEdge[0], targetEdge[1]})
@@ -168,7 +168,7 @@ func TestDistanceTargetMinEdgeTargetUpdateDistanceToCellWhenEqual(t *testing.T) 
 }
 
 func TestDistanceTargetMinEdgeTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
-	var minDist minDistance
+	minDist := minDistance(0)
 
 	targetEdge := parsePoints("1:0, 1:1")
 	target := NewMinDistanceToEdgeTarget(Edge{targetEdge[0], targetEdge[1]})
@@ -204,7 +204,7 @@ func TestDistanceTargetMinEdgeTargetVisitContainingShapes(t *testing.T) {
 
 func TestDistanceTargetMinPointTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
 	target := NewMinDistanceToPointTarget(parsePoint("1:0"))
-	var minDist minDistance
+	minDist := minDistance(0)
 	dist := minDist.infinity()
 	cell := CellFromCellID(cellIDFromPoint(parsePoint("0:0")))
 
@@ -221,7 +221,7 @@ func TestDistanceTargetMinPointTargetUpdateDistanceToCellWhenEqual(t *testing.T)
 
 func TestDistanceTargetMinPointTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
 	target := NewMinDistanceToPointTarget(parsePoint("1:0"))
-	var minDist minDistance
+	minDist := minDistance(0)
 	dist := minDist.infinity()
 	edge := parsePoints("0:-1, 0:1")
 
@@ -253,7 +253,7 @@ func TestDistanceTargetMinPointTargetVisitContainingShapes(t *testing.T) {
 func TestDistanceTargetMinShapeIndexTargetUpdateDistanceToCellWhenEqual(t *testing.T) {
 	index := makeShapeIndex("1:0 # #")
 	target := NewMinDistanceToShapeIndexTarget(index)
-	var minDist minDistance
+	minDist := minDistance(0)
 	dist := minDist.infinity()
 	cell := CellFromCellID(cellIDFromPoint(parsePoint("0:0")))
 
@@ -272,7 +272,7 @@ func TestDistanceTargetMinShapeIndexTargetUpdateDistanceToCellWhenEqual(t *testi
 func TestDistanceTargetMinShapeIndexTargetUpdateDistanceToEdgeWhenEqual(t *testing.T) {
 	index := makeShapeIndex("1:0 # #")
 	target := NewMinDistanceToShapeIndexTarget(index)
-	var minDist minDistance
+	minDist := minDistance(0)
 	dist := minDist.infinity()
 
 	pts := parsePoints("0:-1, 0:1")
