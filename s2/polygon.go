@@ -1155,8 +1155,12 @@ func (p *Polygon) Decode(r io.Reader) error {
 const maxEncodedLoops = 10000000
 
 func (p *Polygon) decode(d *decoder) {
+	p.decodeWithMaxVertices(d, maxEncodedVertices)
+}
+
+func (p *Polygon) decodeWithMaxVertices(d *decoder, maxVertices uint64) {
 	d.readUint8() // Ignore irrelevant serialized owns_loops_ value.
-	hasHoles := d.readBool()
+	d.readBool()  // Ignore legacy wire has_holes_ value; recomputed from decoded loop depths.
 
 	// Polygons with no loops are explicitly allowed here: a newly created
 	// polygon has zero loops and such polygons encode and decode properly.
@@ -1168,13 +1172,28 @@ func (p *Polygon) decode(d *decoder) {
 		d.err = fmt.Errorf("too many loops (%d; max is %d)", nloops, maxEncodedLoops)
 		return
 	}
+	remainingVertices := maxVertices
 	loops := make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
 	numVertices := 0
+	hasHoles := false
+	lastDepth := -1
 	for range nloops {
 		l := new(Loop)
-		l.decode(d)
+		l.decodeWithMaxVertices(d, remainingVertices)
 		if d.err != nil {
 			return
+		}
+		remainingVertices -= uint64(len(l.vertices))
+		if l.IsEmpty() || len(l.vertices) == 0 {
+			continue
+		}
+		if l.depth < 0 || l.depth-1 > lastDepth {
+			d.err = fmt.Errorf("invalid loop preorder depth %d after depth %d", l.depth, lastDepth)
+			return
+		}
+		lastDepth = l.depth
+		if l.IsHole() {
+			hasHoles = true
 		}
 		loops = append(loops, l)
 		numVertices += len(l.vertices)
@@ -1196,6 +1215,10 @@ func (p *Polygon) decode(d *decoder) {
 }
 
 func (p *Polygon) decodeCompressed(d *decoder) {
+	p.decodeCompressedWithMaxVertices(d, maxEncodedVertices)
+}
+
+func (p *Polygon) decodeCompressedWithMaxVertices(d *decoder, maxVertices uint64) {
 	snapLevel := int(d.readUint8())
 	if d.err != nil {
 		return
@@ -1214,13 +1237,24 @@ func (p *Polygon) decodeCompressed(d *decoder) {
 		d.err = fmt.Errorf("too many loops (%d; max is %d)", nloops, maxEncodedLoops)
 		return
 	}
+	remainingVertices := maxVertices
 	loops := make([]*Loop, 0, min(nloops, maxInitialDecodeCap))
+	lastDepth := -1
 	for range nloops {
 		l := new(Loop)
-		l.decodeCompressed(d, snapLevel)
+		l.decodeCompressedWithMaxVertices(d, snapLevel, remainingVertices)
 		if d.err != nil {
 			return
 		}
+		remainingVertices -= uint64(len(l.vertices))
+		if l.IsEmpty() || len(l.vertices) == 0 {
+			continue
+		}
+		if l.depth < 0 || l.depth-1 > lastDepth {
+			d.err = fmt.Errorf("invalid loop preorder depth %d after depth %d", l.depth, lastDepth)
+			return
+		}
+		lastDepth = l.depth
 		loops = append(loops, l)
 	}
 	*p = Polygon{loops: loops}
