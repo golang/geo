@@ -17,15 +17,15 @@ package s2
 // ShapeIndexRegion wraps a ShapeIndex and implements the Region interface.
 // This allows RegionCoverer to work with ShapeIndexes as well as being
 // able to be used by some of the Query types.
+//
+// Once the underlying ShapeIndex is built, ShapeIndexRegion is safe for
+// concurrent use by multiple goroutines.
 type ShapeIndexRegion struct {
-	index         *ShapeIndex
-	containsQuery *ContainsPointQuery
-	iter          *ShapeIndexIterator
+	index *ShapeIndex
 }
 
-// TODO(roberts): Uncomment once implementation is complete.
 // Enforce Region interface satisfaction similar to other types that implement Region.
-// var _ Region = (*ShapeIndexRegion)(nil)
+var _ Region = (*ShapeIndexRegion)(nil)
 
 // CapBound returns a bounding spherical cap for this collection of geometry.
 // This is not guaranteed to be exact.
@@ -63,19 +63,21 @@ func (s *ShapeIndexRegion) CellUnionBound() []CellID {
 	//    tighter coverings when the ShapeIndex consists of a small region
 	//    near the center of a large Cell.
 	var cellIDs []CellID
+	s.index.maybeApplyUpdates()
+	iter := ShapeIndexIterator{index: s.index}
 
 	// Find the last CellID in the index.
-	s.iter.End()
-	if !s.iter.Prev() {
+	iter.End()
+	if !iter.Prev() {
 		return cellIDs // Empty index.
 	}
-	lastIndexID := s.iter.CellID()
-	s.iter.Begin()
-	if s.iter.CellID() != lastIndexID {
+	lastIndexID := iter.CellID()
+	iter.Begin()
+	if iter.CellID() != lastIndexID {
 		// The index has at least two cells. Choose a CellID level such that
 		// the entire index can be spanned with at most 6 cells (if the index
-		// spans multiple faces) or 4 cells (it the index spans a single face).
-		level, ok := s.iter.CellID().CommonAncestorLevel(lastIndexID)
+		// spans multiple faces) or 4 cells (if the index spans a single face).
+		level, ok := iter.CellID().CommonAncestorLevel(lastIndexID)
 		if !ok {
 			// C++ returns -1 for no common level, ours returns 0. Set
 			// to -1 so the next ++ puts us at the same place as C++ does.
@@ -86,23 +88,23 @@ func (s *ShapeIndexRegion) CellUnionBound() []CellID {
 		// For each cell C at the chosen level, we compute the smallest Cell
 		// that covers the ShapeIndex cells within C.
 		lastID := lastIndexID.Parent(level)
-		for id := s.iter.CellID().Parent(level); id != lastID; id = id.Next() {
+		for id := iter.CellID().Parent(level); id != lastID; id = id.Next() {
 			// If the cell C does not contain any index cells, then skip it.
-			if id.RangeMax() < s.iter.CellID() {
+			if id.RangeMax() < iter.CellID() {
 				continue
 			}
 
 			// Find the range of index cells contained by C and then shrink C so
 			// that it just covers those cells.
-			first := s.iter.CellID()
-			s.iter.seek(id.RangeMax().Next())
-			s.iter.Prev()
-			cellIDs = s.coverRange(first, s.iter.CellID(), cellIDs)
-			s.iter.Next()
+			first := iter.CellID()
+			iter.seek(id.RangeMax().Next())
+			iter.Prev()
+			cellIDs = s.coverRange(first, iter.CellID(), cellIDs)
+			iter.Next()
 		}
 	}
 
-	return s.coverRange(s.iter.CellID(), lastIndexID, cellIDs)
+	return s.coverRange(iter.CellID(), lastIndexID, cellIDs)
 }
 
 // coverRange computes the smallest CellID that covers the Cell range (first, last)
@@ -123,11 +125,141 @@ func (s *ShapeIndexRegion) coverRange(first, last CellID, cellIDs []CellID) []Ce
 	return append(cellIDs, first.Parent(level))
 }
 
-// TODO(roberts): remaining methods
-/*
-// ContainsCell(target Cell) bool {
-// IntersectsCell(target Cell) bool {
-// ContainsPoint(p Point) bool {
-// contains(id CellID, clipped clippedShape, p Point) bool {
-// anyEdgeIntersects(clipped clippedShape, target Cell) bool {
-*/
+// ContainsCell reports whether the collection of shapes in the index contains the
+// given cell. This returns true if any single shape contains target; it does not
+// check whether a union of multiple shapes covers target.
+//
+// Because this method uses the ShapeIndex conservative UV error bound
+// (faceClipErrorUVCoord + intersectsRectErrorUVDist, approximately
+// 10.61 * machineEpsilon64 in UV coordinates), it may return false when a
+// cell is barely contained.
+func (s *ShapeIndexRegion) ContainsCell(target Cell) bool {
+	s.index.maybeApplyUpdates()
+	iter := ShapeIndexIterator{index: s.index}
+	// If the relation is Disjoint, then target is not contained. Similarly if
+	// the relation is Subdivided then target is not contained, since index
+	// cells are subdivided only if they (nearly) intersect too many edges.
+	if iter.LocateCellID(target.id) != Indexed {
+		return false
+	}
+
+	// Otherwise, the iterator points to an index cell containing target.
+	// If any shape contains the target cell, return true.
+	cell := iter.IndexCell()
+	for _, clipped := range cell.shapes {
+		// The shape contains the target cell iff the shape contains the cell
+		// center and none of its edges intersects the (padded) cell interior.
+		if iter.CellID() == target.id {
+			if clipped.numEdges() == 0 && clipped.containsCenter {
+				return true
+			}
+			continue
+		}
+		if s.index.Shape(clipped.shapeID).Dimension() != 2 {
+			continue
+		}
+		// It is faster to call anyEdgeIntersects before contains.
+		if !s.anyEdgeIntersects(clipped, target) && s.contains(iter.Center(), clipped, target.Center()) {
+			return true
+		}
+	}
+	return false
+}
+
+// IntersectsCell reports whether the collection of shapes in the index may
+// intersect the given cell.
+//
+// Because this method uses the ShapeIndex conservative UV error bound
+// (faceClipErrorUVCoord + intersectsRectErrorUVDist, approximately
+// 10.61 * machineEpsilon64 in UV coordinates), it may return true when a
+// cell is barely disjoint.
+func (s *ShapeIndexRegion) IntersectsCell(target Cell) bool {
+	s.index.maybeApplyUpdates()
+	iter := ShapeIndexIterator{index: s.index}
+	switch iter.LocateCellID(target.id) {
+	case Disjoint:
+		return false
+	case Subdivided:
+		// If target is subdivided into one or more index cells, then there is an
+		// intersection to within the ShapeIndex error bound.
+		return true
+	case Indexed:
+		// Handled below: iterator points to an index cell containing target.
+	}
+
+	// Otherwise, the iterator points to an index cell containing target.
+	// If target is an index cell itself, there is an intersection because index
+	// cells are created only if they have at least one edge or they are
+	// entirely contained by a shape.
+	if iter.CellID() == target.id {
+		return true
+	}
+
+	// Test whether any shape intersects the target cell or contains its center.
+	cell := iter.IndexCell()
+	for _, clipped := range cell.shapes {
+		if s.anyEdgeIntersects(clipped, target) {
+			return true
+		}
+		if s.contains(iter.Center(), clipped, target.Center()) {
+			return true
+		}
+	}
+	return false
+}
+
+// ContainsPoint reports whether any 2-dimensional shape in the index contains
+// the given point under the VertexModelSemiOpen model (0D points and 1D
+// polylines are ignored).
+func (s *ShapeIndexRegion) ContainsPoint(p Point) bool {
+	s.index.maybeApplyUpdates()
+	iter := ShapeIndexIterator{index: s.index}
+	if !iter.LocatePoint(p) {
+		return false
+	}
+	cell := iter.IndexCell()
+	for _, clipped := range cell.shapes {
+		if s.contains(iter.Center(), clipped, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// contains reports whether the indexed shape clipped in the cell centered at center
+// contains the point p under VertexModelSemiOpen.
+func (s *ShapeIndexRegion) contains(center Point, clipped *clippedShape, p Point) bool {
+	inside := clipped.containsCenter
+	if clipped.numEdges() == 0 {
+		return inside
+	}
+	shape := s.index.Shape(clipped.shapeID)
+	if shape.Dimension() != 2 {
+		// Points and polylines do not contain points under VertexModelSemiOpen.
+		return false
+	}
+	// Test containment by drawing a line segment from the cell center to p
+	// and counting edge crossings.
+	crosser := NewEdgeCrosser(center, p)
+	for _, edgeID := range clipped.edges {
+		edge := shape.Edge(edgeID)
+		inside = inside != crosser.EdgeOrVertexCrossing(edge.V0, edge.V1)
+	}
+	return inside
+}
+
+// anyEdgeIntersects reports whether any edge of the indexed shape clipped
+// intersects the cell target (within the ShapeIndex UV error bound).
+func (s *ShapeIndexRegion) anyEdgeIntersects(clipped *clippedShape, target Cell) bool {
+	const maxError = faceClipErrorUVCoord + intersectsRectErrorUVDist
+	bound := target.uv.ExpandedByMargin(maxError)
+	face := int(target.face)
+	shape := s.index.Shape(clipped.shapeID)
+	for _, edgeID := range clipped.edges {
+		edge := shape.Edge(edgeID)
+		if p0, p1, ok := ClipToPaddedFace(edge.V0, edge.V1, face, maxError); ok && edgeIntersectsRect(p0, p1, bound) {
+			return true
+		}
+	}
+	return false
+}

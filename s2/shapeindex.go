@@ -677,10 +677,9 @@ func (s *ShapeIndex) End() *ShapeIndexIterator {
 
 // Region returns a new ShapeIndexRegion for this ShapeIndex.
 func (s *ShapeIndex) Region() *ShapeIndexRegion {
+	s.maybeApplyUpdates()
 	return &ShapeIndexRegion{
-		index:         s,
-		containsQuery: NewContainsPointQuery(s, VertexModelSemiOpen),
-		iter:          s.Iterator(),
+		index: s,
 	}
 }
 
