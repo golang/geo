@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"sort"
 
 	"github.com/golang/geo/r3"
@@ -71,7 +72,7 @@ func OriginPoint() Point {
 // PointCross returns a Point that is orthogonal to both p and op. This is similar to
 // p.Cross(op) (the true cross product) except that it does a better job of
 // ensuring orthogonality when the Point is nearly parallel to op, it returns
-// a non-zero result even when p == op or p == -op and the result is a Point.
+// a non-zero normalizable result even when p == op or p == -op and the result is a Point.
 //
 // It satisfies the following properties (f == PointCross):
 //
@@ -82,16 +83,82 @@ func OriginPoint() Point {
 func (p Point) PointCross(op Point) Point {
 	// NOTE(dnadasi): In the C++ API the equivalent method here was known as "RobustCrossProd",
 	// but PointCross more accurately describes how this method is used.
-	x := p.Add(op.Vector).Cross(op.Sub(p.Vector))
-
-	// Compare exactly to the 0 vector.
-	if x == (r3.Vector{}) {
-		// The only result that makes sense mathematically is to return zero, but
-		// we find it more convenient to return an arbitrary orthogonal vector.
-		return Point{p.Ortho()}
+	//
+	// Keep directional error <= 6*unitRoundoff64 (3*machineEpsilon64).
+	const minNorm = (32 * sqrt3 * unitRoundoff64) / (6 - (1 + 2*sqrt3))
+	x := p.Sub(op.Vector).Cross(p.Add(op.Vector))
+	if norm2 := x.Norm2(); norm2 >= minNorm*minNorm && !math.IsInf(norm2, 0) {
+		return Point{x}
 	}
+	if p == op {
+		return Ortho(p)
+	}
+	if !isFinitePoint(p) || !isFinitePoint(op) {
+		return Ortho(p)
+	}
+	if p.Vector == op.Mul(-1) {
+		return symbolicPointCross(p, op)
+	}
+	exact := r3.PreciseVectorFromVector(p.Vector).Cross(r3.PreciseVectorFromVector(op.Vector))
+	if !exact.IsZero() {
+		return normalizableFromPrecise(exact)
+	}
+	return symbolicPointCross(p, op)
+}
 
-	return Point{x}
+func isFinitePoint(p Point) bool {
+	return !math.IsNaN(p.X) && !math.IsInf(p.X, 0) &&
+		!math.IsNaN(p.Y) && !math.IsInf(p.Y, 0) &&
+		!math.IsNaN(p.Z) && !math.IsInf(p.Z, 0)
+}
+
+// normalizableFromPrecise converts a non-zero PreciseVector to a Point whose
+// magnitude is large enough to be normalized without float64 underflow.
+func normalizableFromPrecise(v r3.PreciseVector) Point {
+	maxExp := math.MinInt
+	for _, c := range [3]*big.Float{v.X, v.Y, v.Z} {
+		if c.Sign() != 0 && !c.IsInf() {
+			if e := c.MantExp(nil); e > maxExp {
+				maxExp = e
+			}
+		}
+	}
+	if maxExp == math.MinInt {
+		return Point{}
+	}
+	var mant big.Float
+	scale := func(c *big.Float) float64 {
+		if c.Sign() == 0 || c.IsInf() {
+			return 0
+		}
+		e := c.MantExp(&mant)
+		mant.SetMantExp(&mant, e-maxExp)
+		f, _ := mant.Float64()
+		return f
+	}
+	return Point{r3.Vector{X: scale(v.X), Y: scale(v.Y), Z: scale(v.Z)}}
+}
+
+// symbolicPointCross returns the symbolically perturbed cross product of p and op
+// scaled to be normalizable, matching C++ S2::internal::SymbolicCrossProd.
+func symbolicPointCross(p, op Point) Point {
+	if p.Cmp(op.Vector) < 0 {
+		return symbolicPointCrossSorted(p, op).EnsureNormalizable()
+	}
+	return Point{symbolicPointCrossSorted(op, p).EnsureNormalizable().Mul(-1)}
+}
+
+func symbolicPointCrossSorted(a, b Point) Point {
+	if b.X != 0 || b.Y != 0 {
+		return Point{r3.Vector{X: -b.Y, Y: b.X, Z: 0}}
+	}
+	if b.Z != 0 {
+		return Point{r3.Vector{X: b.Z, Y: 0, Z: 0}}
+	}
+	if a.X != 0 || a.Y != 0 {
+		return Point{r3.Vector{X: a.Y, Y: -a.X, Z: 0}}
+	}
+	return Point{r3.Vector{X: 1, Y: 0, Z: 0}}
 }
 
 // OrderedCCW returns true if the edges OA, OB, and OC are encountered in that
