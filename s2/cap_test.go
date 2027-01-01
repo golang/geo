@@ -78,7 +78,12 @@ func TestCapBasicEmptyFullValid(t *testing.T) {
 		{tiny, false, false, true},
 		{concave, false, false, true},
 		{hemi, false, false, true},
-		{tiny, false, false, true},
+		{CapFromCenterHeight(xAxisPt, -1), true, false, true},
+		{CapFromCenterHeight(xAxisPt, math.Inf(-1)), true, false, true},
+		{CapFromCenterArea(xAxisPt, -1), true, false, true},
+		{CapFromCenterArea(xAxisPt, math.Inf(-1)), true, false, true},
+		{CapFromCenterChordAngle(xAxisPt, s1.ChordAngle(math.Inf(-1))), true, false, false},
+		{CapFromCenterChordAngle(xAxisPt, s1.ChordAngle(math.NaN())), false, false, false},
 	}
 	for _, test := range tests {
 		if e := test.got.IsEmpty(); e != test.empty {
@@ -89,6 +94,16 @@ func TestCapBasicEmptyFullValid(t *testing.T) {
 		}
 		if v := test.got.IsValid(); v != test.valid {
 			t.Errorf("%v.IsValid() = %t; want %t", test.got, v, test.valid)
+		}
+	}
+	for _, c := range []Cap{
+		CapFromCenterHeight(xAxisPt, -1),
+		CapFromCenterHeight(xAxisPt, math.Inf(-1)),
+		CapFromCenterArea(xAxisPt, -1),
+		CapFromCenterArea(xAxisPt, math.Inf(-1)),
+	} {
+		if c.radius != s1.NegativeChordAngle {
+			t.Errorf("%v.radius = %v, want %v", c, c.radius, s1.NegativeChordAngle)
 		}
 	}
 }
@@ -189,6 +204,14 @@ func TestCapContainsPoint(t *testing.T) {
 }
 
 func TestCapInteriorIntersects(t *testing.T) {
+	antipodeX := Point{r3.Vector{X: -1, Y: 0, Z: 0}}
+	antipodeSingleton := CapFromPoint(antipodeX)
+	tinyAtAntipode := CapFromCenterChordAngle(antipodeX, s1.ChordAngle(1e-16))
+	cap100Pos := CapFromCenterAngle(xAxisPt, 100*s1.Degree)
+	cap100Neg := CapFromCenterAngle(antipodeX, 100*s1.Degree)
+	hemiPos := CapFromCenterHeight(xAxisPt, 1)
+	hemiNeg := CapFromCenterHeight(antipodeX, 1)
+
 	tests := []struct {
 		c1, c2 Cap
 		want   bool
@@ -198,14 +221,19 @@ func TestCapInteriorIntersects(t *testing.T) {
 		{fullCap, emptyCap, false},
 		{fullCap, fullCap, true},
 		{fullCap, xAxis, true},
+		{fullCap, antipodeSingleton, true},
 		{xAxis, fullCap, false},
+		{antipodeSingleton, fullCap, false},
+		{tinyAtAntipode, fullCap, true},
+		{cap100Pos, cap100Neg, true},
+		{hemiPos, hemiNeg, false},
 		{xAxis, xAxis, false},
 		{xAxis, emptyCap, false},
 		{concave, hemi.Complement(), true},
 	}
 	for _, test := range tests {
 		if got := test.c1.InteriorIntersects(test.c2); got != test.want {
-			t.Errorf("%v.InteriorIntersects(%v); got %t want %t", test.c1, test.c2, got, test.want)
+			t.Errorf("%v.InteriorIntersects(%v) = %t, want %t", test.c1, test.c2, got, test.want)
 		}
 	}
 }
@@ -486,6 +514,24 @@ func TestCapAddCap(t *testing.T) {
 			t.Errorf("%v.AddCap(%v) = %v, want %v", test.have, test.other, got, test.want)
 		}
 	}
+
+	// Verify AddCap rounds up by ~4.02*machineEpsilon64*dist (not 1*eps).
+	// base at x-axis (90° from y-axis) + other at y-axis with 60° radius
+	// (squared chord length 1.0 = RightChordAngle/2) gives exact combined
+	// angle 150°, with exact squared chord length 4*sin²(75°) = 2 + sqrt(3).
+	base := CapFromPoint(xAxisPt)
+	other := CapFromCenterChordAngle(yAxisPt, s1.RightChordAngle/2)
+	got := base.AddCap(other)
+	if !got.Contains(other) {
+		t.Errorf("%v.AddCap(%v).Contains(%v) = false, want true", base, other, other)
+	}
+	exactDist := 2 + math.Sqrt(3)
+	gotMargin := float64(got.radius) - exactDist
+	minMargin := 4 * machineEpsilon64 * exactDist
+	maxMargin := 5 * machineEpsilon64 * exactDist
+	if gotMargin < minMargin || gotMargin > maxMargin {
+		t.Errorf("%v.AddCap(%v) rounding margin = %g, want in [%g, %g]", base, other, gotMargin, minMargin, maxMargin)
+	}
 }
 
 func TestCapContainsCell(t *testing.T) {
@@ -763,6 +809,38 @@ func TestCapEqual(t *testing.T) {
 	}
 }
 
+func TestCapApproxEqual(t *testing.T) {
+	nearFullOtherCenter := CapFromCenterChordAngle(yAxisPt, s1.StraightChordAngle-1e-15)
+	notFullOtherCenter := CapFromCenterChordAngle(yAxisPt, s1.StraightChordAngle-1e-13)
+	notFullSameCenter := CapFromCenterChordAngle(fullCap.center, s1.StraightChordAngle-1e-13)
+	nearEmpty := CapFromCenterChordAngle(yAxisPt, 1e-15)
+	notEmpty := CapFromCenterChordAngle(yAxisPt, 1e-13)
+
+	tests := []struct {
+		a, b Cap
+		want bool
+	}{
+		{fullCap, hemi, false},
+		{hemi, fullCap, false},
+		{fullCap, nearFullOtherCenter, true},
+		{nearFullOtherCenter, fullCap, true},
+		{fullCap, notFullOtherCenter, false},
+		{notFullOtherCenter, fullCap, false},
+		{fullCap, notFullSameCenter, false},
+		{notFullSameCenter, fullCap, false},
+		{emptyCap, nearEmpty, true},
+		{nearEmpty, emptyCap, true},
+		{emptyCap, notEmpty, false},
+		{notEmpty, emptyCap, false},
+	}
+
+	for _, test := range tests {
+		if got := test.a.ApproxEqual(test.b); got != test.want {
+			t.Errorf("%v.ApproxEqual(%v) = %t, want %t", test.a, test.b, got, test.want)
+		}
+	}
+}
+
 func TestCapDecodeRejectsInvalid(t *testing.T) {
 	type capCase struct {
 		name string
@@ -773,6 +851,7 @@ func TestCapDecodeRejectsInvalid(t *testing.T) {
 		{name: "radius_too_large", cap: Cap{center: xAxisPt, radius: s1.StraightChordAngle + 1}},
 		{name: "nan_radius", cap: Cap{center: xAxisPt, radius: s1.ChordAngle(math.NaN())}},
 		{name: "pos_inf_radius", cap: Cap{center: xAxisPt, radius: s1.InfChordAngle()}},
+		{name: "neg_inf_radius", cap: Cap{center: xAxisPt, radius: s1.ChordAngle(math.Inf(-1))}},
 	}
 	for _, tc := range nonUnitPointTests {
 		tests = append(tests, capCase{
@@ -839,6 +918,9 @@ func TestCapDecodeRoundTrip(t *testing.T) {
 		cap  Cap
 	}{
 		{name: "empty", cap: EmptyCap()},
+		{name: "empty_negative_height", cap: CapFromCenterHeight(PointFromCoords(1, 2, 3), -1)},
+		{name: "empty_negative_area", cap: CapFromCenterArea(PointFromCoords(1, 2, 3), -1)},
+		{name: "empty_negative_chord_angle", cap: CapFromCenterChordAngle(xAxisPt, s1.ChordAngle(-2.0))},
 		{name: "full", cap: FullCap()},
 		{name: "point", cap: CapFromPoint(PointFromCoords(3, 2, 1))},
 		{name: "angle", cap: CapFromCenterAngle(PointFromCoords(0, 0, 1), s1.Degree*45)},

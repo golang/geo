@@ -87,6 +87,9 @@ func CapFromCenterChordAngle(center Point, radius s1.ChordAngle) Cap {
 // negative height yields an empty cap; a height of 2 or more yields a full cap.
 // The center should be unit length.
 func CapFromCenterHeight(center Point, height float64) Cap {
+	if height < 0 {
+		return CapFromCenterChordAngle(center, s1.NegativeChordAngle)
+	}
 	return CapFromCenterChordAngle(center, s1.ChordAngleFromSquaredLength(2*height))
 }
 
@@ -95,6 +98,9 @@ func CapFromCenterHeight(center Point, height float64) Cap {
 // cap (because the sphere has unit radius). A negative area yields an empty cap;
 // an area of 4*π or more yields a full cap.
 func CapFromCenterArea(center Point, area float64) Cap {
+	if area < 0 {
+		return CapFromCenterChordAngle(center, s1.NegativeChordAngle)
+	}
 	return CapFromCenterChordAngle(center, s1.ChordAngleFromSquaredLength(area/math.Pi))
 }
 
@@ -110,7 +116,7 @@ func FullCap() Cap {
 
 // IsValid reports whether the Cap is considered valid.
 func (c Cap) IsValid() bool {
-	return c.center.IsUnit() && c.radius <= s1.StraightChordAngle
+	return c.center.IsUnit() && c.radius <= s1.StraightChordAngle && !math.IsInf(float64(c.radius), -1)
 }
 
 // IsEmpty reports whether the cap is empty, i.e. it contains no points.
@@ -171,6 +177,9 @@ func (c Cap) InteriorIntersects(other Cap) bool {
 	// Make sure this cap has an interior and the other cap is non-empty.
 	if c.radius <= 0 || other.IsEmpty() {
 		return false
+	}
+	if c.IsFull() || other.IsFull() || float64(c.radius)+float64(other.radius) > float64(s1.StraightChordAngle) {
+		return true
 	}
 
 	return c.radius.Add(other.radius) > ChordAngleBetweenPoints(c.center, other.center)
@@ -274,8 +283,8 @@ func (c Cap) ApproxEqual(other Cap) bool {
 		math.Abs(r2-otherR2) <= epsilon ||
 		c.IsEmpty() && otherR2 <= epsilon ||
 		other.IsEmpty() && r2 <= epsilon ||
-		c.IsFull() && otherR2 >= 2-epsilon ||
-		other.IsFull() && r2 >= 2-epsilon
+		c.IsFull() && otherR2 >= float64(s1.StraightChordAngle)-epsilon ||
+		other.IsFull() && r2 >= float64(s1.StraightChordAngle)-epsilon
 }
 
 // AddPoint increases the cap if necessary to include the given point. If this cap is empty,
@@ -307,9 +316,9 @@ func (c Cap) AddCap(other Cap) Cap {
 	}
 
 	// We round up the distance to ensure that the cap is actually contained.
-	// TODO(roberts): Do some error analysis in order to guarantee this.
+	// See C++ s2cap.cc: (2 * DBL_EPSILON + kRelativeSumError) = 4.02 * DBL_EPSILON.
 	dist := ChordAngleBetweenPoints(c.center, other.center).Add(other.radius)
-	if newRad := dist.Expanded(machineEpsilon64 * float64(dist)); newRad > c.radius {
+	if newRad := dist.Expanded(4.02 * machineEpsilon64 * float64(dist)); newRad > c.radius {
 		c.radius = newRad
 	}
 	return c
