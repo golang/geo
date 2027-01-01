@@ -1806,17 +1806,14 @@ func TestLoopValidateDetectsInvalidLoops(t *testing.T) {
 			msg:    "loop has degenerate third edge",
 			points: parsePoints("20:20, 20:21, 20:20"),
 		},
-		// TODO(roberts): Uncomment these cases when FindAnyCrossings is in.
-		/*
-			{
-				msg:    "loop has duplicate points",
-				points: parsePoints("20:20, 21:21, 21:20, 20:20, 20:21"),
-			},
-			{
-				msg:    "loop has crossing edges",
-				points: parsePoints("20:20, 21:21, 21:20.5, 21:20, 20:21"),
-			},
-		*/
+		{
+			msg:    "loop has duplicate points",
+			points: parsePoints("20:20, 21:21, 21:20, 20:20, 20:21"),
+		},
+		{
+			msg:    "loop has crossing edges",
+			points: parsePoints("20:20, 21:21, 21:20.5, 21:20, 20:21"),
+		},
 		{
 			// Ensure points are not normalized.
 			msg: "loop with non-normalized vertices",

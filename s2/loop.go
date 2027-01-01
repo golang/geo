@@ -222,11 +222,8 @@ func (l *Loop) Validate() error {
 		return err
 	}
 
-	// Check for intersections between non-adjacent edges (including at vertices)
-	// TODO(roberts): Once shapeutil gets findAnyCrossing uncomment this.
-	// return findAnyCrossing(l.index)
-
-	return nil
+	// Check for intersections between non-adjacent edges (including at vertices).
+	return findSelfIntersection(l.index)
 }
 
 // findValidationErrorNoIndex reports whether this is not a valid loop, but

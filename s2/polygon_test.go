@@ -22,6 +22,7 @@ import (
 	"math/rand"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/golang/geo/s1"
@@ -455,6 +456,135 @@ func TestPolygonIsValidLoopNestingInvalid(t *testing.T) {
 			}
 		}
 		checkPolygonInvalid(t, "invalid nesting", loops, false, polygonSetInvalidLoopNesting)
+	}
+}
+
+func TestPolygonValidateInvalidCrossings(t *testing.T) {
+	rotate := func(pts []Point, shift int) []Point {
+		n := len(pts)
+		out := make([]Point, n)
+		for i := range n {
+			out[i] = pts[(i+shift)%n]
+		}
+		return out
+	}
+
+	tests := []struct {
+		name    string
+		loops   []string
+		wantSub string
+	}{
+		{
+			name:    "single_loop_self_intersection",
+			loops:   []string{"0:0, 0:2, 2:0, 2:2"},
+			wantSub: "crosses",
+		},
+		{
+			name:    "multi_loop_single_loop_self_intersection",
+			loops:   []string{"10:10, 10:12, 12:12, 12:10", "0:0, 0:2, 2:0, 2:2"},
+			wantSub: "crosses",
+		},
+		{
+			name:    "multi_loop_single_loop_duplicate_vertex",
+			loops:   []string{"10:10, 10:12, 12:12, 12:10", "0:0, 1:1, 1:0, 0:0, 0:1"},
+			wantSub: "has duplicate vertex",
+		},
+		{
+			name:    "two_loops_interior_crossing",
+			loops:   []string{"0:0, 0:4, 4:4, 4:0", "2:2, 2:6, 6:6, 6:2"},
+			wantSub: "crosses",
+		},
+		{
+			// Opposite-direction shared edge (0:2 -> 2:2 vs 2:2 -> 0:2) exercises a.V0 == b2.
+			name:    "shared_edge_opposite_direction",
+			loops:   []string{"0:0, 0:2, 2:2, 2:0", "0:2, 0:4, 2:4, 2:2"},
+			wantSub: "has duplicate near",
+		},
+		{
+			// Loop 1 is nested as a depth-1 hole by PolygonFromLoops, so its shared
+			// edge (0:0 -> 0:4) is reversed via OrientedVertex and exercises a.Edge.V0 == b2.
+			name:    "shared_edge_hole_in_shell",
+			loops:   []string{"0:0, 0:4, 4:4, 4:0", "0:0, 0:4, 2:2"},
+			wantSub: "has duplicate near",
+		},
+		{
+			// Two loops crossing only at shared vertices via WedgeProperlyOverlaps.
+			name:    "vertex_crossing_wedge_overlap",
+			loops:   []string{"0:0, 0:2, 2:2, 2:0", "0:0, 2:2, 4:0, 0:-2"},
+			wantSub: "crosses",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Check every cyclic vertex rotation of the first loop to exercise
+			// wrap-around chain indexing (aNext/bNext) and edge ordering.
+			firstPts := parsePoints(tc.loops[0])
+			for shift := range len(firstPts) {
+				loops := make([]*Loop, len(tc.loops))
+				loops[0] = LoopFromPoints(rotate(firstPts, shift))
+				for i := 1; i < len(tc.loops); i++ {
+					loops[i] = LoopFromPoints(parsePoints(tc.loops[i]))
+				}
+				poly := PolygonFromLoops(loops)
+				err := poly.Validate()
+				if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Errorf("%s (shift=%d): PolygonFromLoops(%v).Validate() = %v, want error containing %q",
+						tc.name, shift, tc.loops, err, tc.wantSub)
+				}
+			}
+		})
+	}
+}
+
+func TestPolygonValidateSharedEdgeSameDirection(t *testing.T) {
+	// Construct both loops at depth 0 (shells, neither reversed by OrientedVertex)
+	// sharing edge 0:0 -> 0:4 in the same direction, genuinely exercising the
+	// a.Edge.V0 == b.Edge.V0 branch in findCrossingError.
+	l0 := LoopFromPoints(parsePoints("0:0, 0:4, 4:4, 4:0"))
+	l1 := LoopFromPoints(parsePoints("0:0, 0:4, 2:2"))
+	if l0.depth != 0 || l1.depth != 0 {
+		t.Fatalf("expected depth 0 shells, got depths (%d, %d)", l0.depth, l1.depth)
+	}
+	p := &Polygon{loops: []*Loop{l0, l1}}
+	p.initEdgesAndIndex()
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "has duplicate near") {
+		t.Errorf("same-direction shared edge Polygon.Validate() = %v, want error containing %q", err, "has duplicate near")
+	}
+}
+
+func TestPolygonValidateValidTouching(t *testing.T) {
+	tests := []struct {
+		name  string
+		loops []string
+	}{
+		{
+			// Two disjoint shells touching at a single non-crossing vertex (2:2).
+			name:  "two_shells_touching_at_vertex",
+			loops: []string{"0:0, 0:2, 2:2, 2:0", "2:2, 2:4, 4:4, 4:2"},
+		},
+		{
+			// A hole inside a shell touching at a single vertex (0:0).
+			// PolygonFromLoops takes normalized (CCW) loops and reverses hole edges in
+			// ShapeIndex, exercising the reversed WedgeRelation(..., b2, b0) check in
+			// findCrossingError where the unreversed relation is WedgeProperlyOverlaps
+			// while the reversed relation is WedgeProperlyContains.
+			name:  "hole_touching_shell_at_vertex",
+			loops: []string{"0:0, 0:4, 4:4, 4:0", "0:0, 1:2, 2:1"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			loops := make([]*Loop, len(tc.loops))
+			for i, s := range tc.loops {
+				loops[i] = LoopFromPoints(parsePoints(s))
+			}
+			poly := PolygonFromLoops(loops)
+			if err := poly.Validate(); err != nil {
+				t.Errorf("%s: PolygonFromLoops(%v).Validate() = %v, want nil", tc.name, tc.loops, err)
+			}
+		})
 	}
 }
 

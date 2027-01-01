@@ -459,14 +459,13 @@ func (p *Polygon) Validate() error {
 		}
 	}
 
-	// TODO(roberts): Uncomment the remaining checks when they are completed.
-
 	// Check for loop self-intersections and loop pairs that cross
 	// (including duplicate edges and vertices).
-	// if findSelfIntersection(p.index) {
-	//	return fmt.Errorf("polygon has loop pairs that cross")
-	// }
+	if err := findSelfIntersection(p.index); err != nil {
+		return err
+	}
 
+	// TODO(roberts): Uncomment the remaining check when completed.
 	// Check whether initOriented detected inconsistent loop orientations.
 	// if p.hasInconsistentLoopOrientations {
 	// 	return fmt.Errorf("inconsistent loop orientations detected")
