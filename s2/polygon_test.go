@@ -22,6 +22,7 @@ import (
 	"math/rand"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/golang/geo/s1"
@@ -1526,6 +1527,334 @@ func TestPolygonDecodeAboveInitialCap(t *testing.T) {
 				if !got.Loop(i).Equal(want.Loop(i)) {
 					t.Fatalf("Polygon.Decode(%s) loop %d = %v, want %v", tc.name, i, got.Loop(i), want.Loop(i))
 				}
+			}
+		})
+	}
+}
+
+func TestPolygonRegionEmptyAndFull(t *testing.T) {
+	empty := PolygonFromLoops(nil)
+	full := FullPolygon()
+	face0 := CellFromCellID(CellIDFromFace(0))
+
+	if got := empty.ContainsCell(face0); got {
+		t.Errorf("empty.ContainsCell(%v) = %v, want false", face0.ID(), got)
+	}
+	if got := empty.IntersectsCell(face0); got {
+		t.Errorf("empty.IntersectsCell(%v) = %v, want false", face0.ID(), got)
+	}
+	if got := empty.CapBound(); !got.IsEmpty() {
+		t.Errorf("empty.CapBound() = %v, want empty", got)
+	}
+	if got := full.ContainsCell(face0); !got {
+		t.Errorf("FullPolygon().ContainsCell(%v) = %v, want true", face0.ID(), got)
+	}
+	if got := full.IntersectsCell(face0); !got {
+		t.Errorf("FullPolygon().IntersectsCell(%v) = %v, want true", face0.ID(), got)
+	}
+	if got := full.CapBound(); !got.IsFull() {
+		t.Errorf("FullPolygon().CapBound() = %v, want full", got)
+	}
+
+	wantFull := CellUnion{
+		CellIDFromFace(0), CellIDFromFace(1), CellIDFromFace(2),
+		CellIDFromFace(3), CellIDFromFace(4), CellIDFromFace(5),
+	}
+	if got := CellUnion(full.CellUnionBound()); !got.Equal(wantFull) {
+		t.Errorf("FullPolygon().CellUnionBound() = %v, want %v", got, wantFull)
+	}
+}
+
+func TestPolygonRegionShellWithHole(t *testing.T) {
+	polyCenter := parsePoint("10:10")
+	outerLoop := RegularLoop(polyCenter, s1.Angle(12)*s1.Degree, 32)
+	holeLoop := RegularLoop(polyCenter, s1.Angle(4)*s1.Degree, 16)
+	poly := PolygonFromLoops([]*Loop{outerLoop, holeLoop})
+
+	inShell := parsePoint("10:18")
+	if got := poly.CapBound().ContainsPoint(inShell); !got {
+		t.Errorf("poly.CapBound().ContainsPoint(%v) = %v, want true", inShell, got)
+	}
+	boundUnion := CellUnion(poly.CellUnionBound())
+	boundUnion.Normalize()
+	if got := boundUnion.ContainsPoint(inShell); !got {
+		t.Errorf("poly.CellUnionBound().ContainsPoint(%v) = %v, want true", inShell, got)
+	}
+
+	inShellCell := CellFromPoint(inShell)
+	if got := poly.ContainsCell(inShellCell); !got {
+		t.Errorf("poly.ContainsCell(%v) = %v, want true", inShellCell.ID(), got)
+	}
+	if got := poly.IntersectsCell(inShellCell); !got {
+		t.Errorf("poly.IntersectsCell(%v) = %v, want true", inShellCell.ID(), got)
+	}
+
+	inHoleCell := CellFromPoint(polyCenter)
+	if got := poly.ContainsCell(inHoleCell); got {
+		t.Errorf("poly.ContainsCell(%v) = %v, want false", inHoleCell.ID(), got)
+	}
+	if got := poly.IntersectsCell(inHoleCell); got {
+		t.Errorf("poly.IntersectsCell(%v) = %v, want false", inHoleCell.ID(), got)
+	}
+
+	outerEdgeMid := Interpolate(0.5, poly.Loop(0).Vertex(0), poly.Loop(0).Vertex(1))
+	outerEdgeCell := CellFromPoint(outerEdgeMid)
+	if got := poly.ContainsCell(outerEdgeCell); got {
+		t.Errorf("poly.ContainsCell(%v) = %v, want false", outerEdgeCell.ID(), got)
+	}
+	if got := poly.IntersectsCell(outerEdgeCell); !got {
+		t.Errorf("poly.IntersectsCell(%v) = %v, want true", outerEdgeCell.ID(), got)
+	}
+
+	// Subdivided ancestor cell intersects but is not contained; opposite face is disjoint.
+	parentCell := CellFromCellID(inShellCell.ID().Parent(0))
+	if got := poly.ContainsCell(parentCell); got {
+		t.Errorf("poly.ContainsCell(%v) = %v, want false", parentCell.ID(), got)
+	}
+	if got := poly.IntersectsCell(parentCell); !got {
+		t.Errorf("poly.IntersectsCell(%v) = %v, want true", parentCell.ID(), got)
+	}
+	farFace := CellFromCellID(CellIDFromFace((inShellCell.Face() + 3) % 6))
+	if got := poly.ContainsCell(farFace); got {
+		t.Errorf("poly.ContainsCell(%v) = %v, want false", farFace.ID(), got)
+	}
+	if got := poly.IntersectsCell(farFace); got {
+		t.Errorf("poly.IntersectsCell(%v) = %v, want false", farFace.ID(), got)
+	}
+}
+
+func TestPolygonRegionCoverer(t *testing.T) {
+	polyCenter := parsePoint("10:10")
+	poly := PolygonFromLoops([]*Loop{
+		RegularLoop(polyCenter, s1.Angle(12)*s1.Degree, 32),
+		RegularLoop(polyCenter, s1.Angle(4)*s1.Degree, 16),
+	})
+	inShell := parsePoint("10:18")
+	inHole := polyCenter
+
+	rc := &RegionCoverer{MinLevel: 0, MaxLevel: 10, MaxCells: 16}
+	cov := rc.Covering(poly)
+	if len(cov) == 0 {
+		t.Fatalf("RegionCoverer.Covering(poly) = empty, want non-empty")
+	}
+	if got := cov.ContainsPoint(inShell); !got {
+		t.Errorf("cov.ContainsPoint(%v) = %v, want true", inShell, got)
+	}
+
+	intCov := rc.InteriorCovering(poly)
+	if len(intCov) == 0 {
+		t.Fatalf("RegionCoverer.InteriorCovering(poly) = empty, want non-empty")
+	}
+	if got := intCov.ContainsPoint(inHole); got {
+		t.Errorf("intCov.ContainsPoint(%v) = %v, want false", inHole, got)
+	}
+	for _, id := range intCov {
+		if got := poly.ContainsCell(CellFromCellID(id)); !got {
+			t.Errorf("poly.ContainsCell(%v) = %v, want true", id, got)
+		}
+	}
+}
+
+func TestPolygonShapeChainAccess(t *testing.T) {
+	// Test both the small-loop linear path (2 loops) and the >12-loop
+	// cumulativeEdges path (14 disjoint shells).
+	manyLoops := make([]*Loop, 14)
+	for i := range manyLoops {
+		lng := float64(-150 + i*20)
+		manyLoops[i] = RegularLoop(PointFromLatLng(LatLngFromDegrees(0, lng)), s1.Angle(2)*s1.Degree, 4+i%3)
+	}
+
+	tests := []struct {
+		name string
+		poly *Polygon
+	}{
+		{
+			name: "shell_and_hole",
+			poly: PolygonFromLoops([]*Loop{
+				RegularLoop(parsePoint("10:10"), s1.Angle(12)*s1.Degree, 16),
+				RegularLoop(parsePoint("10:10"), s1.Angle(4)*s1.Degree, 8),
+			}),
+		},
+		{
+			name: "many_loops_cumulative_edges",
+			poly: PolygonFromLoops(manyLoops),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			edgeIdx := 0
+			for chainID := range tc.poly.NumChains() {
+				ch := tc.poly.Chain(chainID)
+				for offset := range ch.Length {
+					wantPos := ChainPosition{ChainID: chainID, Offset: offset}
+					if got := tc.poly.ChainPosition(edgeIdx); got != wantPos {
+						t.Errorf("Polygon(%s).ChainPosition(%d) = %+v, want %+v", tc.name, edgeIdx, got, wantPos)
+					}
+					if got, want := tc.poly.ChainEdge(chainID, offset), tc.poly.Edge(edgeIdx); got != want {
+						t.Errorf("Polygon(%s).ChainEdge(%d, %d) = %v, want %v", tc.name, chainID, offset, got, want)
+					}
+					edgeIdx++
+				}
+			}
+			if got, want := edgeIdx, tc.poly.NumEdges(); got != want {
+				t.Errorf("Polygon(%s).NumEdges() iterated = %d, want %d", tc.name, got, want)
+			}
+		})
+	}
+}
+
+func TestPolygonInvertEmptyFullAndNested(t *testing.T) {
+	// Empty <-> Full inversion.
+	p := PolygonFromLoops(nil)
+	p.Invert()
+	if got := p.IsFull(); !got {
+		t.Errorf("empty.Invert().IsFull() = %v, want true", got)
+	}
+	p.Invert()
+	if got := p.IsEmpty(); !got {
+		t.Errorf("full.Invert().IsEmpty() = %v, want true", got)
+	}
+
+	// Shell with hole + second sibling shell.
+	makeNested := func() *Polygon {
+		return PolygonFromLoops([]*Loop{
+			RegularLoop(parsePoint("0:0"), s1.Angle(10)*s1.Degree, 16),
+			RegularLoop(parsePoint("0:0"), s1.Angle(3)*s1.Degree, 16),
+			RegularLoop(parsePoint("0:40"), s1.Angle(5)*s1.Degree, 16),
+		})
+	}
+	orig := makeNested()
+	inv := makeNested()
+	inv.Invert()
+
+	testPts := []Point{
+		parsePoint("0:0"),   // inside holeA
+		parsePoint("0:6"),   // inside shellA outside holeA
+		parsePoint("0:40"),  // inside shellB
+		parsePoint("0:100"), // outside all shells
+	}
+	wantOrig := []bool{false, true, true, false}
+	for i, pt := range testPts {
+		if got := orig.ContainsPoint(pt); got != wantOrig[i] {
+			t.Errorf("orig.ContainsPoint(%v) = %v, want %v", pt, got, wantOrig[i])
+		}
+		if got := inv.ContainsPoint(pt); got != !wantOrig[i] {
+			t.Errorf("inv.ContainsPoint(%v) = %v, want %v", pt, got, !wantOrig[i])
+		}
+	}
+	if got, want := orig.Area()+inv.Area(), 4*math.Pi; math.Abs(got-want) > 1e-11 {
+		t.Errorf("orig.Area() + inv.Area() = %v, want %v", got, want)
+	}
+
+	// Equal-area disjoint shells exercise compareLoops tie-breaking in Invert
+	// and must produce the same result regardless of loop insertion order.
+	pAB := PolygonFromLoops([]*Loop{
+		RegularLoop(parsePoint("0:0"), s1.Angle(5)*s1.Degree, 8),
+		RegularLoop(parsePoint("0:60"), s1.Angle(5)*s1.Degree, 8),
+	})
+	pAB.Invert()
+
+	pBA := PolygonFromLoops([]*Loop{
+		RegularLoop(parsePoint("0:60"), s1.Angle(5)*s1.Degree, 8),
+		RegularLoop(parsePoint("0:0"), s1.Angle(5)*s1.Degree, 8),
+	})
+	pBA.Invert()
+	if got, want := pAB.NumLoops(), pBA.NumLoops(); got != want {
+		t.Fatalf("pAB.NumLoops() = %d, want %d", got, want)
+	}
+	for i := range pAB.NumLoops() {
+		if got, want := pAB.Loop(i).depth, pBA.Loop(i).depth; got != want {
+			t.Errorf("pAB.Loop(%d).depth = %d, want %d", i, got, want)
+		}
+		if !pAB.Loop(i).Equal(pBA.Loop(i)) {
+			t.Errorf("pAB.Loop(%d) = %v, want %v", i, pAB.Loop(i), pBA.Loop(i))
+		}
+	}
+}
+
+func TestCompareLoops(t *testing.T) {
+	tri := LoopFromPoints(parsePoints("0:0, 0:5, 5:0"))
+	triRev := LoopFromPoints(parsePoints("5:0, 0:5, 0:0"))
+	triRot := LoopFromPoints(parsePoints("0:5, 5:0, 0:0"))
+	triOther := LoopFromPoints(parsePoints("0:10, 0:15, 5:10"))
+	quad := LoopFromPoints(parsePoints("0:0, 0:5, 5:5, 5:0"))
+
+	if got := compareLoops(tri, quad); got >= 0 {
+		t.Errorf("compareLoops(tri, quad) = %d, want < 0", got)
+	}
+	if got := compareLoops(quad, tri); got <= 0 {
+		t.Errorf("compareLoops(quad, tri) = %d, want > 0", got)
+	}
+	if got, rev := compareLoops(tri, triRev), compareLoops(triRev, tri); got == 0 || got != -rev {
+		t.Errorf("compareLoops(tri, triRev), compareLoops(triRev, tri) = (%d, %d), want non-zero opposites", got, rev)
+	}
+	if got := compareLoops(tri, triRot); got != 0 {
+		t.Errorf("compareLoops(tri, triRot) = %d, want 0", got)
+	}
+	// triRev and triOther share both vertex count and canonical direction (+1),
+	// exercising the vertex-by-vertex Cmp loop in compareLoops.
+	if _, d1 := triRev.CanonicalFirstVertex(); d1 != 1 {
+		t.Fatalf("triRev.CanonicalFirstVertex() dir = %d, want 1", d1)
+	}
+	if _, d2 := triOther.CanonicalFirstVertex(); d2 != 1 {
+		t.Fatalf("triOther.CanonicalFirstVertex() dir = %d, want 1", d2)
+	}
+	if got, rev := compareLoops(triRev, triOther), compareLoops(triOther, triRev); got == 0 || got != -rev {
+		t.Errorf("compareLoops(triRev, triOther), compareLoops(triOther, triRev) = (%d, %d), want non-zero opposites", got, rev)
+	}
+}
+
+func TestPolygonValidateCases(t *testing.T) {
+	tests := []struct {
+		name    string
+		poly    *Polygon
+		wantErr string
+	}{
+		{
+			name: "empty",
+			poly: PolygonFromLoops(nil),
+		},
+		{
+			name: "full",
+			poly: FullPolygon(),
+		},
+		{
+			name: "single_shell",
+			poly: makePolygon("0:0, 0:10, 10:10, 10:0", true),
+		},
+		{
+			name: "shell_with_hole",
+			poly: makePolygon("0:0, 0:20, 20:20, 20:0; 5:5, 5:15, 15:15, 15:5", true),
+		},
+		{
+			name:    "two_vertex_loop",
+			poly:    &Polygon{loops: []*Loop{LoopFromPoints(parsePoints("0:0, 0:1"))}},
+			wantErr: "at least 3 vertices",
+		},
+		{
+			name:    "multi_loop_with_empty",
+			poly:    &Polygon{loops: []*Loop{makeLoop("0:0, 0:10, 10:10, 10:0"), EmptyLoop()}},
+			wantErr: "empty loops are not allowed",
+		},
+		{
+			name:    "multi_loop_with_full",
+			poly:    &Polygon{loops: []*Loop{makeLoop("0:0, 0:10, 10:10, 10:0"), FullLoop()}},
+			wantErr: "full loop appears in non-full polygon",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.poly.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("Validate(%s) = %v, want nil", tc.name, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Validate(%s) = %v, want error containing %q", tc.name, err, tc.wantErr)
 			}
 		})
 	}
