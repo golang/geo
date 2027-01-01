@@ -243,7 +243,10 @@ func (c ChordAngle) MaxPointError() float64 {
 // MaxAngleError returns the maximum error for a ChordAngle constructed
 // as an Angle distance.
 func (c ChordAngle) MaxAngleError() float64 {
-	return machineEpsilon64 * float64(c)
+	// Assuming that an accurate math library is being used, the sin() call and
+	// the multiply each have a relative error of 0.5 * machineEpsilon64.
+	// However the sin() error is squared.
+	return 1.5 * machineEpsilon64 * float64(c)
 }
 
 // Add adds the other ChordAngle to this one and returns the resulting value.
@@ -285,7 +288,11 @@ func (c ChordAngle) Sub(other ChordAngle) ChordAngle {
 	}
 	x := float64(c * (1 - 0.25*other))
 	y := float64(other * (1 - 0.25*c))
-	return ChordAngle(math.Max(0.0, x+y-2*math.Sqrt(x*y)))
+	// The calculation below is formulated differently (with two square roots
+	// rather than one) to avoid excessive cancellation error when two nearly
+	// equal values are subtracted.
+	d := max(0.0, math.Sqrt(x)-math.Sqrt(y))
+	return ChordAngle(d * d)
 }
 
 // Sin returns the sine of this chord angle. This method is more efficient

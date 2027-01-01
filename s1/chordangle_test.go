@@ -283,3 +283,52 @@ func TestChordAngleExpanded(t *testing.T) {
 		}
 	}
 }
+
+func TestChordAngleSubCancellation(t *testing.T) {
+	// Near-equal subtraction should not suffer catastrophic cancellation.
+	// With the old x+y-2*sqrt(x*y) formula, 1e-8 loses half its precision
+	// and 1e-12 cancels completely to 0.
+	for _, delta := range []Angle{1e-8, 1e-12} {
+		a := ChordAngleFromAngle(1.0)
+		b := ChordAngleFromAngle(1.0 - delta)
+		got := a.Sub(b)
+		want := ChordAngleFromAngle(delta)
+		if diff := math.Abs(float64(got - want)); diff > 1e-3*float64(want) {
+			t.Errorf("delta=%g: %v.Sub(%v) = %g, want ~%g (diff %g)", delta, a, b, got, want, diff)
+		}
+	}
+}
+
+func TestChordAngleMaxAngleError(t *testing.T) {
+	tests := []struct {
+		name string
+		c    ChordAngle
+		want float64
+	}{
+		{
+			name: "zero",
+			c:    ChordAngle(0),
+			want: 0,
+		},
+		{
+			// 1.5 * 2^-52 * 2 = 3 * 2^-52
+			name: "right_angle",
+			c:    ChordAngleFromSquaredLength(2.0),
+			want: 0x3p-52,
+		},
+		{
+			// 1.5 * 2^-52 * 4 = 6 * 2^-52
+			name: "straight_angle",
+			c:    StraightChordAngle,
+			want: 0x6p-52,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.c.MaxAngleError(); got != tc.want {
+				t.Errorf("%v.MaxAngleError() = %g, want %g", tc.c, got, tc.want)
+			}
+		})
+	}
+}
