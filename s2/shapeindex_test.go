@@ -833,3 +833,223 @@ func TestTrackerSaveAndRestoreStateBefore(t *testing.T) {
 		}
 	})
 }
+
+func TestShapeIndexParallelSlicesSorted(t *testing.T) {
+	center := PointFromCoords(1, 0.25, 0.25)
+	index := NewShapeIndex()
+	index.Add(RegularLoop(center, 10*s1.Degree, 128))
+	index.Build()
+
+	if len(index.cells) == 0 {
+		t.Fatal("len(index.cells) = 0, want > 0")
+	}
+	if len(index.cells) != len(index.cellValues) {
+		t.Fatalf("len(index.cells) = %d, want len(index.cellValues) = %d", len(index.cells), len(index.cellValues))
+	}
+	for i := range index.cells {
+		if i > 0 && index.cells[i] <= index.cells[i-1] {
+			t.Fatalf("index.cells[%d] = %v <= index.cells[%d] = %v, want strictly increasing",
+				i, index.cells[i], i-1, index.cells[i-1])
+		}
+		if index.cellValues[i] == nil {
+			t.Fatalf("index.cellValues[%d] = nil, want non-nil", i)
+		}
+	}
+
+	// Verify Begin/Next forward traversal visits every cell in order.
+	it := index.Begin()
+	for i, wantID := range index.cells {
+		if it.Done() {
+			t.Fatalf("Begin() iterator Done() = true at %d, want false", i)
+		}
+		if it.CellID() != wantID || it.IndexCell() != index.cellValues[i] {
+			t.Fatalf("Begin() at %d = (%v, %p), want (%v, %p)",
+				i, it.CellID(), it.IndexCell(), wantID, index.cellValues[i])
+		}
+		it.Next()
+	}
+	if !it.Done() || it.IndexCell() != nil {
+		t.Errorf("Begin() after last Next() = (Done=%t, %p), want (Done=true, nil)", it.Done(), it.IndexCell())
+	}
+
+	// Verify End/Prev reverse traversal matches cells in reverse.
+	end := index.End()
+	if !end.Done() || end.IndexCell() != nil {
+		t.Errorf("index.End() = (Done=%t, %p), want (Done=true, nil)", end.Done(), end.IndexCell())
+	}
+	for i := len(index.cells) - 1; i >= 0; i-- {
+		if !end.Prev() {
+			t.Fatalf("end.Prev() at %d = false, want true", i)
+		}
+		if end.CellID() != index.cells[i] || end.IndexCell() != index.cellValues[i] {
+			t.Fatalf("end.Prev() at %d = (%v, %p), want (%v, %p)",
+				i, end.CellID(), end.IndexCell(), index.cells[i], index.cellValues[i])
+		}
+	}
+	if end.Prev() {
+		t.Errorf("end.Prev() at beginning = true, want false")
+	}
+}
+
+func TestShapeIndexIteratorLocate(t *testing.T) {
+	center := PointFromCoords(1, 0.25, 0.25)
+	index := NewShapeIndex()
+	index.Add(RegularLoop(center, 10*s1.Degree, 128))
+	index.Build()
+
+	it := index.Iterator()
+	nonLeafChecked := 0
+	subdividedChecked := 0
+	for i, id := range index.cells {
+		wantCell := index.cellValues[i]
+		if !it.LocatePoint(id.Point()) {
+			t.Errorf("it.LocatePoint(%v) = false, want true", id)
+			continue
+		}
+		if it.CellID() != id || it.IndexCell() != wantCell {
+			t.Errorf("it.LocatePoint(%v) = (%v, %p), want (%v, %p)",
+				id, it.CellID(), it.IndexCell(), id, wantCell)
+		}
+
+		if got := it.LocateCellID(id); got != Indexed || it.CellID() != id || it.IndexCell() != wantCell {
+			t.Errorf("it.LocateCellID(%v) = (%v, %v, %p), want (Indexed, %v, %p)",
+				id, got, it.CellID(), it.IndexCell(), id, wantCell)
+		}
+
+		if !id.IsLeaf() {
+			nonLeafChecked++
+			firstChild := id.ChildBegin()
+			if got := it.LocateCellID(firstChild); got != Indexed || it.CellID() != id || it.IndexCell() != wantCell {
+				t.Errorf("it.LocateCellID(%v.ChildBegin()) = (%v, %v, %p), want (Indexed, %v, %p)",
+					id, got, it.CellID(), it.IndexCell(), id, wantCell)
+			}
+
+			// ChildEnd().Prev() is greater than id and falls into the pos-1 predecessor branch.
+			lastChild := id.ChildEnd().Prev()
+			if got := it.LocateCellID(lastChild); got != Indexed || it.CellID() != id || it.IndexCell() != wantCell {
+				t.Errorf("it.LocateCellID(%v.ChildEnd().Prev()) = (%v, %v, %p), want (Indexed, %v, %p)",
+					id, got, it.CellID(), it.IndexCell(), id, wantCell)
+			}
+			if got := it.LocatePoint(lastChild.Point()); !got || it.CellID() != id || it.IndexCell() != wantCell {
+				t.Errorf("it.LocatePoint(%v.ChildEnd().Prev().Point()) = (%t, %v, %p), want (true, %v, %p)",
+					id, got, it.CellID(), it.IndexCell(), id, wantCell)
+			}
+		}
+
+		if !id.isFace() {
+			subdividedChecked++
+			parent := id.immediateParent()
+			got := it.LocateCellID(parent)
+			if got != Subdivided || !parent.Contains(it.CellID()) || it.IndexCell() != index.cellValues[it.position] {
+				t.Errorf("it.LocateCellID(%v.immediateParent()=%v) = (%v, %v, %p), want Subdivided cell inside %v",
+					id, parent, got, it.CellID(), it.IndexCell(), parent)
+			}
+			if it.position > 0 && parent.Contains(index.cells[it.position-1]) {
+				t.Errorf("it.LocateCellID(%v) positioned at %d (%v), but predecessor %v is also inside %v",
+					parent, it.position, it.CellID(), index.cells[it.position-1], parent)
+			}
+		}
+	}
+	if nonLeafChecked == 0 {
+		t.Errorf("nonLeafChecked = 0, want > 0")
+	}
+	if subdividedChecked == 0 {
+		t.Errorf("subdividedChecked = 0, want > 0")
+	}
+
+	antipode := Point{center.Mul(-1)}
+	if got := it.LocatePoint(antipode); got {
+		t.Errorf("it.LocatePoint(%v) = %t, want false", antipode, got)
+	}
+	antipodeCell := cellIDFromPoint(antipode)
+	if got := it.LocateCellID(antipodeCell); got != Disjoint {
+		t.Errorf("it.LocateCellID(%v) = %v, want %v", antipodeCell, got, Disjoint)
+	}
+}
+
+func TestShapeIndexMakeAndAbsorbCellSync(t *testing.T) {
+	// Incremental Add/Remove updates on a built index currently deadlock
+	// (golang/geo#67), so exercise makeIndexCell and absorbIndexCell directly
+	// to verify out-of-order insertion, replacement, and deletion keep cells and
+	// cellValues strictly sorted and synchronized.
+	index := NewShapeIndex()
+	tr := newTracker()
+	tr.addShape(0, true)
+	children := CellIDFromFace(0).Children()
+	cell0, cell1, cell2 := children[0], children[1], children[2]
+
+	// Insert last, then first, then middle to exercise append, front insert, and middle insert.
+	index.makeIndexCell(PaddedCellFromCellID(cell2, cellPadding), nil, tr)
+	orig2 := index.cellValues[0]
+	index.makeIndexCell(PaddedCellFromCellID(cell0, cellPadding), nil, tr)
+	orig0 := index.cellValues[0]
+	index.makeIndexCell(PaddedCellFromCellID(cell1, cellPadding), nil, tr)
+	orig1 := index.cellValues[1]
+
+	wantIDs := []CellID{cell0, cell1, cell2}
+	wantVals := []*ShapeIndexCell{orig0, orig1, orig2}
+	if !slices.Equal(index.cells, wantIDs) {
+		t.Fatalf("after out-of-order inserts: index.cells = %v, want %v", index.cells, wantIDs)
+	}
+	if !slices.Equal(index.cellValues, wantVals) {
+		t.Fatalf("after out-of-order inserts: index.cellValues = %v, want %v", index.cellValues, wantVals)
+	}
+
+	// Replace an existing cell in-place without duplicating its CellID.
+	index.makeIndexCell(PaddedCellFromCellID(cell2, cellPadding), nil, tr)
+	replaced2 := index.cellValues[2]
+	if !slices.Equal(index.cells, wantIDs) {
+		t.Fatalf("after replace(%v): index.cells = %v, want %v", cell2, index.cells, wantIDs)
+	}
+	if replaced2 == nil || replaced2 == orig2 || index.cellValues[0] != orig0 || index.cellValues[1] != orig1 {
+		t.Fatalf("after replace(%v): index.cellValues = %v, want [%p, %p, new!=%p]",
+			cell2, index.cellValues, orig0, orig1, orig2)
+	}
+
+	// Delete the first element via absorbIndexCell.
+	absIter := index.Iterator()
+	if got := absIter.LocateCellID(cell0); got != Indexed {
+		t.Fatalf("absIter.LocateCellID(%v) = %v, want %v", cell0, got, Indexed)
+	}
+	index.absorbIndexCell(PaddedCellFromCellID(cell0, cellPadding), absIter, nil, newTracker())
+	if want := []CellID{cell1, cell2}; !slices.Equal(index.cells, want) {
+		t.Fatalf("after absorbIndexCell(%v): index.cells = %v, want %v", cell0, index.cells, want)
+	}
+	if want := []*ShapeIndexCell{orig1, replaced2}; !slices.Equal(index.cellValues, want) {
+		t.Fatalf("after absorbIndexCell(%v): index.cellValues = %v, want %v", cell0, index.cellValues, want)
+	}
+
+	// Delete the last element via absorbIndexCell.
+	absIter = index.Iterator()
+	if got := absIter.LocateCellID(cell2); got != Indexed {
+		t.Fatalf("absIter.LocateCellID(%v) = %v, want %v", cell2, got, Indexed)
+	}
+	index.absorbIndexCell(PaddedCellFromCellID(cell2, cellPadding), absIter, nil, newTracker())
+	if want := []CellID{cell1}; !slices.Equal(index.cells, want) {
+		t.Errorf("after absorbIndexCell(%v): index.cells = %v, want %v", cell2, index.cells, want)
+	}
+	if want := []*ShapeIndexCell{orig1}; !slices.Equal(index.cellValues, want) {
+		t.Errorf("after absorbIndexCell(%v): index.cellValues = %v, want %v", cell2, index.cellValues, want)
+	}
+
+	// Reset clears both parallel slices from a non-empty state.
+	index.Reset()
+	if len(index.cells) != 0 || len(index.cellValues) != 0 {
+		t.Errorf("index.Reset() left (%d cells, %d values), want (0, 0)", len(index.cells), len(index.cellValues))
+	}
+}
+
+func BenchmarkShapeIndexIteratorNewAndLocatePoint(b *testing.B) {
+	center := PointFromCoords(1, 0.25, 0.25)
+	loop := RegularLoop(center, 10*s1.Degree, 64)
+	loop.index.Build()
+	queryPt := PointFromCoords(1, 0.26, 0.25)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		it := loop.index.Iterator()
+		if !it.LocatePoint(queryPt) {
+			b.Fatalf("it.LocatePoint(%v) = false, want true", queryPt)
+		}
+	}
+}

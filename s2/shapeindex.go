@@ -17,7 +17,6 @@ package s2
 import (
 	"math"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -306,7 +305,7 @@ func (s *ShapeIndexIterator) Done() bool {
 func (s *ShapeIndexIterator) refresh() {
 	if s.position < len(s.index.cells) {
 		s.id = s.index.cells[s.position]
-		s.cell = s.index.cellMap[s.CellID()]
+		s.cell = s.index.cellValues[s.position]
 	} else {
 		s.id = SentinelCellID
 		s.cell = nil
@@ -316,9 +315,7 @@ func (s *ShapeIndexIterator) refresh() {
 // seek positions the iterator at the first cell whose ID >= target, or at the
 // end of the index if no such cell exists.
 func (s *ShapeIndexIterator) seek(target CellID) {
-	s.position = sort.Search(len(s.index.cells), func(i int) bool {
-		return s.index.cells[i] >= target
-	})
+	s.position, _ = slices.BinarySearch(s.index.cells, target)
 	s.refresh()
 }
 
@@ -327,19 +324,28 @@ func (s *ShapeIndexIterator) seek(target CellID) {
 // The cell at the matched position is guaranteed to contain all edges that might
 // intersect the line segment between target and the cell's center.
 func (s *ShapeIndexIterator) LocatePoint(p Point) bool {
-	// Let I = cellMap.LowerBound(T), where T is the leaf cell containing
+	// Let I = LowerBound(T), where T is the leaf cell containing
 	// point P. Then if T is contained by an index cell, then the
 	// containing cell is either I or I'. We test for containment by comparing
 	// the ranges of leaf cells spanned by T, I, and I'.
 	target := cellIDFromPoint(p)
-	s.seek(target)
-	if !s.Done() && s.CellID().RangeMin() <= target {
+	cells := s.index.cells
+	pos, _ := slices.BinarySearch(cells, target)
+	if pos < len(cells) && cells[pos].RangeMin() <= target {
+		s.position = pos
+		s.id = cells[pos]
+		s.cell = s.index.cellValues[pos]
 		return true
 	}
 
-	if s.Prev() && s.CellID().RangeMax() >= target {
+	if pos > 0 && cells[pos-1].RangeMax() >= target {
+		s.position = pos - 1
+		s.id = cells[pos-1]
+		s.cell = s.index.cellValues[pos-1]
 		return true
 	}
+	s.position = pos
+	s.refresh()
 	return false
 }
 
@@ -350,23 +356,36 @@ func (s *ShapeIndexIterator) LocatePoint(p Point) bool {
 // then the iterator is positioned at the first such cell I and return Subdivided.
 // Otherwise Disjoint is returned and the iterator position is undefined.
 func (s *ShapeIndexIterator) LocateCellID(target CellID) CellRelation {
-	// Let T be the target, let I = cellMap.LowerBound(T.RangeMin()), and
+	// Let T be the target, let I = LowerBound(T.RangeMin()), and
 	// let I' be the predecessor of I. If T contains any index cells, then T
 	// contains I. Similarly, if T is contained by an index cell, then the
 	// containing cell is either I or I'. We test for containment by comparing
 	// the ranges of leaf cells spanned by T, I, and I'.
-	s.seek(target.RangeMin())
-	if !s.Done() {
-		if s.CellID() >= target && s.CellID().RangeMin() <= target {
+	cells := s.index.cells
+	pos, _ := slices.BinarySearch(cells, target.RangeMin())
+	if pos < len(cells) {
+		id := cells[pos]
+		if id >= target && id.RangeMin() <= target {
+			s.position = pos
+			s.id = id
+			s.cell = s.index.cellValues[pos]
 			return Indexed
 		}
-		if s.CellID() <= target.RangeMax() {
+		if id <= target.RangeMax() {
+			s.position = pos
+			s.id = id
+			s.cell = s.index.cellValues[pos]
 			return Subdivided
 		}
 	}
-	if s.Prev() && s.CellID().RangeMax() >= target {
+	if pos > 0 && cells[pos-1].RangeMax() >= target {
+		s.position = pos - 1
+		s.id = cells[pos-1]
+		s.cell = s.index.cellValues[pos-1]
 		return Indexed
 	}
+	s.position = pos
+	s.refresh()
 	return Disjoint
 }
 
@@ -603,12 +622,12 @@ type ShapeIndex struct {
 	// are removed from the index.
 	nextID int32
 
-	// cellMap is a map from CellID to the set of clipped shapes that intersect that
-	// cell. The cell IDs cover a set of non-overlapping regions on the sphere.
-	// In C++, this is a BTree, so the cells are ordered naturally by the data structure.
-	cellMap map[CellID]*ShapeIndexCell
-	// Track the ordered list of cell IDs.
-	cells []CellID
+	// cells and cellValues store the index cells in strictly increasing CellID
+	// order as parallel slices (len(cells) == len(cellValues)). Keeping CellIDs
+	// contiguous maximizes cache density during binary search and avoids map
+	// hashing on every iterator step.
+	cells      []CellID
+	cellValues []*ShapeIndexCell
 
 	// The current status of the index; accessed atomically.
 	status int32
@@ -647,22 +666,22 @@ func NewShapeIndex() *ShapeIndex {
 	return &ShapeIndex{
 		maxEdgesPerCell: 10,
 		shapes:          make(map[int32]Shape),
-		cellMap:         make(map[CellID]*ShapeIndexCell),
-		cells:           nil,
 		status:          fresh,
 	}
 }
 
 // Iterator returns an iterator for this index.
 func (s *ShapeIndex) Iterator() *ShapeIndexIterator {
-	s.maybeApplyUpdates()
-	return NewShapeIndexIterator(s, IteratorBegin)
+	it := &ShapeIndexIterator{index: s}
+	it.Begin()
+	return it
 }
 
 // Begin positions the iterator at the first cell in the index.
 func (s *ShapeIndex) Begin() *ShapeIndexIterator {
-	s.maybeApplyUpdates()
-	return NewShapeIndexIterator(s, IteratorBegin)
+	it := &ShapeIndexIterator{index: s}
+	it.Begin()
+	return it
 }
 
 // End positions the iterator at the last cell in the index.
@@ -672,7 +691,11 @@ func (s *ShapeIndex) End() *ShapeIndexIterator {
 	// will be invalid or not the end. For now, things will be undefined if this
 	// happens. See about referencing the IsFresh to guard for this in the future.
 	s.maybeApplyUpdates()
-	return NewShapeIndexIterator(s, IteratorEnd)
+	return &ShapeIndexIterator{
+		index:    s,
+		position: len(s.cells),
+		id:       SentinelCellID,
+	}
 }
 
 // Region returns a new ShapeIndexRegion for this ShapeIndex.
@@ -693,8 +716,8 @@ func (s *ShapeIndex) Len() int {
 func (s *ShapeIndex) Reset() {
 	s.shapes = make(map[int32]Shape)
 	s.nextID = 0
-	s.cellMap = make(map[CellID]*ShapeIndexCell)
 	s.cells = nil
+	s.cellValues = nil
 	s.pendingAdditionsPos = 0
 	s.pendingRemovals = nil
 	atomic.StoreInt32(&s.status, fresh)
@@ -818,7 +841,7 @@ func (s *ShapeIndex) IsFresh() bool {
 
 // isFirstUpdate reports if this is the first update to the index.
 func (s *ShapeIndex) isFirstUpdate() bool {
-	// Note that it is not sufficient to check whether cellMap is empty, since
+	// Note that it is not sufficient to check whether cells is empty, since
 	// entries are added to it during the update process.
 	return s.pendingAdditionsPos == 0
 }
@@ -1015,8 +1038,8 @@ func (s *ShapeIndex) skipCellRange(begin, end CellID, t *tracker, disjointFromIn
 }
 
 // updateEdges adds or removes the given edges whose bounding boxes intersect a
-// given cell. disjointFromIndex is an optimization hint indicating that cellMap
-// does not contain any entries that overlap the given cell.
+// given cell. disjointFromIndex is an optimization hint indicating that the
+// index does not contain any entries that overlap the given cell.
 func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tracker, disjointFromIndex bool) {
 	// This function is recursive with a maximum recursion depth of 30 (MaxLevel).
 
@@ -1139,7 +1162,7 @@ func (s *ShapeIndex) updateEdges(pcell *PaddedCell, edges []*clippedEdge, t *tra
 
 		// Now recursively update the edges in each child. We call the children in
 		// increasing order of CellID so that when the index is first constructed,
-		// all insertions into cellMap are at the end (which is much faster).
+		// all insertions into cells/cellValues are appended at the end (O(1)).
 		for pos := range 4 {
 			i, j := pcell.ChildIJ(pos)
 			if len(childEdges[i][j]) > 0 || len(t.shapeIDs) > 0 {
@@ -1259,9 +1282,18 @@ func (s *ShapeIndex) makeIndexCell(p *PaddedCell, edges []*clippedEdge, t *track
 		cell.shapes[i] = clipped
 	}
 
-	// Add this cell to the map.
-	s.cellMap[p.id] = cell
-	s.cells = append(s.cells, p.id)
+	// Insert this cell in strictly increasing CellID order. During initial
+	// construction cells are always emitted in ascending order so this appends
+	// in O(1).
+	if len(s.cells) == 0 || s.cells[len(s.cells)-1] < p.id {
+		s.cells = append(s.cells, p.id)
+		s.cellValues = append(s.cellValues, cell)
+	} else if pos, found := slices.BinarySearch(s.cells, p.id); found {
+		s.cellValues[pos] = cell
+	} else {
+		s.cells = slices.Insert(s.cells, pos, p.id)
+		s.cellValues = slices.Insert(s.cellValues, pos, cell)
+	}
 
 	// Shift the tracker focus point to the exit vertex of this cell.
 	if t.isActive && len(edges) != 0 {
@@ -1491,7 +1523,10 @@ func (s *ShapeIndex) absorbIndexCell(p *PaddedCell, iter *ShapeIndexIterator, ed
 	}
 
 	// Delete this cell from the index and return the updated edge list.
-	delete(s.cellMap, p.id)
+	if pos, found := slices.BinarySearch(s.cells, p.id); found {
+		s.cells = slices.Delete(s.cells, pos, pos+1)
+		s.cellValues = slices.Delete(s.cellValues, pos, pos+1)
+	}
 	return newEdges
 }
 
