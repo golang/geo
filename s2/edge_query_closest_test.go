@@ -15,6 +15,8 @@
 package s2
 
 import (
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -61,6 +63,123 @@ func TestClosestEdgeQueryBasicTest(t *testing.T) {
 	}
 	if !query.IsDistanceLess(target, s1.ChordAngleFromAngle(s1.Angle(1.5)*s1.Degree)) {
 		t.Errorf("query.IsDistanceLess(%v, 1.5) should be true but wasn't", target)
+	}
+}
+
+type countingShape struct {
+	Shape
+	edgeCalls []int
+}
+
+func newCountingShape(s Shape) *countingShape {
+	return &countingShape{
+		Shape:     s,
+		edgeCalls: make([]int, s.NumEdges()),
+	}
+}
+
+func (c *countingShape) Edge(i int) Edge {
+	c.edgeCalls[i]++
+	return c.Shape.Edge(i)
+}
+
+func (c *countingShape) resetCalls() {
+	clear(c.edgeCalls)
+}
+
+func assertMultiCellEdgeExists(t *testing.T, index *ShapeIndex, shapeID int32) {
+	t.Helper()
+	edgeCells := make(map[int]int)
+	for it := index.Iterator(); !it.Done(); it.Next() {
+		clipped := it.IndexCell().findByShapeID(shapeID)
+		if clipped == nil {
+			continue
+		}
+		for _, edgeID := range clipped.edges {
+			edgeCells[edgeID]++
+		}
+	}
+	for _, count := range edgeCells {
+		if count > 1 {
+			return
+		}
+	}
+	t.Fatalf("expected at least one edge of shape %d to span multiple ShapeIndexCells, edge cell counts = %v", shapeID, edgeCells)
+}
+
+func assertDeduplicatedEdgeCalls(t *testing.T, label string, edgeCalls []int) {
+	t.Helper()
+	totalCalls := 0
+	for edgeID, calls := range edgeCalls {
+		totalCalls += calls
+		if calls > 1 {
+			t.Errorf("%s: Edge(%d) called %d times, want <= 1", label, edgeID, calls)
+		}
+	}
+	if totalCalls == 0 {
+		t.Errorf("%s: total Edge() calls = 0, want > 0", label)
+	}
+}
+
+func TestClosestEdgeQueryAvoidDuplicates(t *testing.T) {
+	// Build an index large enough to take the optimized (non-brute-force) path.
+	index := NewShapeIndex()
+	shape := newCountingShape(RegularLoop(parsePoint("0:0"), 5*s1.Degree, 64))
+	shapeID := index.Add(shape)
+	index.Build()
+	assertMultiCellEdgeExists(t, index, shapeID)
+
+	targetIdx := NewShapeIndex()
+	targetIdx.Add(RegularLoop(parsePoint("0:10"), 1*s1.Degree, 16))
+
+	const maxResults = 5
+	maxError := s1.ChordAngleFromAngle(0.1 * s1.Degree)
+	opts := NewClosestEdgeQueryOptions().
+		MaxResults(maxResults).
+		MaxError(maxError)
+	query := NewClosestEdgeQuery(index, opts)
+	target := NewMinDistanceToShapeIndexTarget(targetIdx)
+
+	shape.resetCalls()
+	results := query.FindEdges(target)
+	if !query.avoidDuplicates {
+		t.Fatalf("query.avoidDuplicates = false, want true")
+	}
+	assertDeduplicatedEdgeCalls(t, "first FindEdges", shape.edgeCalls)
+	if len(results) != maxResults {
+		t.Fatalf("FindEdges(MaxResults=%d, MaxError=%v) returned %d results, want %d", maxResults, maxError, len(results), maxResults)
+	}
+
+	seen := make(map[ShapeEdgeID]bool, len(results))
+	for _, r := range results {
+		id := ShapeEdgeID{r.ShapeID(), r.EdgeID()}
+		if seen[id] {
+			t.Errorf("FindEdges(MaxResults=%d, MaxError=%v) returned duplicate edge %v", maxResults, maxError, id)
+		}
+		seen[id] = true
+	}
+
+	bruteQuery := NewClosestEdgeQuery(index, NewClosestEdgeQueryOptions().MaxResults(maxResults).UseBruteForce(true))
+	bruteResults := bruteQuery.FindEdges(NewMinDistanceToShapeIndexTarget(targetIdx))
+	if len(bruteResults) != maxResults {
+		t.Fatalf("brute-force FindEdges(MaxResults=%d) returned %d results, want %d", maxResults, len(bruteResults), maxResults)
+	}
+	tol := maxError.Angle().Radians() + 1e-12
+	for i := range results {
+		gotAngle := results[i].Distance().Angle().Radians()
+		wantAngle := bruteResults[i].Distance().Angle().Radians()
+		if math.Abs(gotAngle-wantAngle) > tol {
+			t.Errorf("FindEdges(MaxResults=%d, MaxError=%v)[%d].Distance() = %v, want within %v of brute-force %v",
+				maxResults, maxError, i, results[i].Distance(), maxError, bruteResults[i].Distance())
+		}
+	}
+
+	// Reusing the same query instance must reset testedEdges and return identical results.
+	shape.resetCalls()
+	results2 := query.FindEdges(target)
+	assertDeduplicatedEdgeCalls(t, "second FindEdges", shape.edgeCalls)
+	if !slices.Equal(results, results2) {
+		t.Errorf("second FindEdges(MaxResults=%d, MaxError=%v) = %v, want %v", maxResults, maxError, results2, results)
 	}
 }
 

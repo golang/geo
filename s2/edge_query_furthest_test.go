@@ -15,6 +15,8 @@
 package s2
 
 import (
+	"math"
+	"slices"
 	"testing"
 
 	"github.com/golang/geo/s1"
@@ -59,6 +61,68 @@ func TestFurthestEdgeQueryBasicTest(t *testing.T) {
 	}
 	if !query.IsDistanceGreater(target, s1.ChordAngleFromAngle(s1.Angle(1.5)*s1.Degree)) {
 		t.Errorf("query.IsDistanceGreater(%v, 1.5) should be true but wasn't", target)
+	}
+}
+
+func TestFurthestEdgeQueryAvoidDuplicates(t *testing.T) {
+	// Build an index large enough to take the optimized (non-brute-force) path.
+	index := NewShapeIndex()
+	shape := newCountingShape(RegularLoop(parsePoint("0:0"), 5*s1.Degree, 64))
+	shapeID := index.Add(shape)
+	index.Build()
+	assertMultiCellEdgeExists(t, index, shapeID)
+
+	targetIdx := NewShapeIndex()
+	targetIdx.Add(RegularLoop(parsePoint("0:10"), 1*s1.Degree, 16))
+
+	const maxResults = 5
+	maxError := s1.ChordAngleFromAngle(0.1 * s1.Degree)
+	opts := NewFurthestEdgeQueryOptions().
+		MaxResults(maxResults).
+		MaxError(maxError)
+	query := NewFurthestEdgeQuery(index, opts)
+	target := NewMaxDistanceToShapeIndexTarget(targetIdx)
+
+	shape.resetCalls()
+	results := query.FindEdges(target)
+	if !query.avoidDuplicates {
+		t.Fatalf("query.avoidDuplicates = false, want true")
+	}
+	assertDeduplicatedEdgeCalls(t, "first FindEdges", shape.edgeCalls)
+	if len(results) != maxResults {
+		t.Fatalf("FindEdges(MaxResults=%d, MaxError=%v) returned %d results, want %d", maxResults, maxError, len(results), maxResults)
+	}
+
+	seen := make(map[ShapeEdgeID]bool, len(results))
+	for _, r := range results {
+		id := ShapeEdgeID{r.ShapeID(), r.EdgeID()}
+		if seen[id] {
+			t.Errorf("FindEdges(MaxResults=%d, MaxError=%v) returned duplicate edge %v", maxResults, maxError, id)
+		}
+		seen[id] = true
+	}
+
+	bruteQuery := NewFurthestEdgeQuery(index, NewFurthestEdgeQueryOptions().MaxResults(maxResults).UseBruteForce(true))
+	bruteResults := bruteQuery.FindEdges(NewMaxDistanceToShapeIndexTarget(targetIdx))
+	if len(bruteResults) != maxResults {
+		t.Fatalf("brute-force FindEdges(MaxResults=%d) returned %d results, want %d", maxResults, len(bruteResults), maxResults)
+	}
+	tol := maxError.Angle().Radians() + 1e-12
+	for i := range results {
+		gotAngle := results[i].Distance().Angle().Radians()
+		wantAngle := bruteResults[i].Distance().Angle().Radians()
+		if math.Abs(gotAngle-wantAngle) > tol {
+			t.Errorf("FindEdges(MaxResults=%d, MaxError=%v)[%d].Distance() = %v, want within %v of brute-force %v",
+				maxResults, maxError, i, results[i].Distance(), maxError, bruteResults[i].Distance())
+		}
+	}
+
+	// Reusing the same query instance must reset testedEdges and return identical results.
+	shape.resetCalls()
+	results2 := query.FindEdges(target)
+	assertDeduplicatedEdgeCalls(t, "second FindEdges", shape.edgeCalls)
+	if !slices.Equal(results, results2) {
+		t.Errorf("second FindEdges(MaxResults=%d, MaxError=%v) = %v, want %v", maxResults, maxError, results2, results)
 	}
 }
 
