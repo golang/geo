@@ -15,6 +15,7 @@
 package s2
 
 import (
+	"math"
 	"reflect"
 	"sort"
 	"testing"
@@ -559,5 +560,141 @@ func TestDistanceTargetMaxShapeIndexTargetVisitContainingShapesEmptyAndFull(t *t
 	emptyTarget := NewMinDistanceToShapeIndexTarget(emptyPolygonIndex)
 	if got, want := containingShapesForTarget(emptyTarget, index, 5), []int(nil); !reflect.DeepEqual(got, want) {
 		t.Errorf("containingShapesForTarget(%v, %q, 5) = %+v, want %+v", emptyTarget, shapeIndexDebugString(index, false), got, want)
+	}
+}
+
+func TestMaxDistanceSentinelsAndBound(t *testing.T) {
+	var maxD maxDistance
+	if got, want := maxD.negative().chordAngle(), s1.InfChordAngle(); got != want {
+		t.Errorf("maxDistance.negative().chordAngle() = %v, want %v", got, want)
+	}
+	if got, want := maxD.zero().chordAngle(), s1.StraightChordAngle; got != want {
+		t.Errorf("maxDistance.zero().chordAngle() = %v, want %v", got, want)
+	}
+	if got, want := maxD.infinity().chordAngle(), s1.NegativeChordAngle; got != want {
+		t.Errorf("maxDistance.infinity().chordAngle() = %v, want %v", got, want)
+	}
+	boundTests := []struct {
+		in   s1.ChordAngle
+		want s1.ChordAngle
+	}{
+		{in: s1.ChordAngle(1), want: s1.ChordAngle(3)},
+		{in: s1.RightChordAngle, want: s1.RightChordAngle},
+	}
+	for _, tc := range boundTests {
+		if got := maxDistance(tc.in).chordAngleBound(); got != tc.want {
+			t.Errorf("maxDistance(%v).chordAngleBound() = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestMaxDistanceToPointTargetCapBoundAndMaxError(t *testing.T) {
+	p1 := parsePoint("0:1")
+	maxErr := s1.ChordAngleFromAngle(0.01)
+
+	// MaxDistanceToPointTarget bounds the antipode of the target point.
+	ptTarget := NewMaxDistanceToPointTarget(p1)
+	ptCap := ptTarget.capBound()
+	antiP1 := Point{p1.Mul(-1)}
+	if got := ptCap.ContainsPoint(antiP1); !got {
+		t.Errorf("MaxDistanceToPointTarget(%v).capBound().ContainsPoint(%v) = %v, want true", p1, antiP1, got)
+	}
+	if got := ptCap.ContainsPoint(p1); got {
+		t.Errorf("MaxDistanceToPointTarget(%v).capBound().ContainsPoint(%v) = %v, want false", p1, p1, got)
+	}
+	if got := ptTarget.setMaxError(maxErr); got {
+		t.Errorf("MaxDistanceToPointTarget.setMaxError(%v) = %v, want false", maxErr, got)
+	}
+}
+
+func TestMaxDistanceToEdgeTargetCapBoundAndMaxError(t *testing.T) {
+	p0 := parsePoint("0:0")
+	p1 := parsePoint("0:1")
+	p2 := parsePoint("0:2")
+	edge := Edge{p0, p2}
+	maxErr := s1.ChordAngleFromAngle(0.01)
+
+	// MaxDistanceToEdgeTarget bounds the antipode of the target edge.
+	edgeTarget := NewMaxDistanceToEdgeTarget(edge)
+	edgeCap := edgeTarget.capBound()
+	antiP1 := Point{p1.Mul(-1)}
+	if !edgeCap.Center().ApproxEqual(antiP1) {
+		t.Errorf("MaxDistanceToEdgeTarget(%v).capBound().Center() = %v, want ~%v", edge, edgeCap.Center(), antiP1)
+	}
+	for _, pt := range []Point{Interpolate(0.25, edge.V0, edge.V1), p1, Interpolate(0.75, edge.V0, edge.V1)} {
+		anti := Point{pt.Mul(-1)}
+		if got := edgeCap.ContainsPoint(anti); !got {
+			t.Errorf("MaxDistanceToEdgeTarget(%v).capBound().ContainsPoint(%v) = %v, want true", edge, anti, got)
+		}
+		if got := edgeCap.ContainsPoint(pt); got {
+			t.Errorf("MaxDistanceToEdgeTarget(%v).capBound().ContainsPoint(%v) = %v, want false", edge, pt, got)
+		}
+	}
+	for _, pt := range []Point{edge.V0, edge.V1} {
+		anti := Point{pt.Mul(-1)}
+		if got := edgeCap.Expanded(1e-15).ContainsPoint(anti); !got {
+			t.Errorf("MaxDistanceToEdgeTarget(%v).capBound().Expanded(1e-15).ContainsPoint(%v) = %v, want true", edge, anti, got)
+		}
+		if got := edgeCap.ContainsPoint(pt); got {
+			t.Errorf("MaxDistanceToEdgeTarget(%v).capBound().ContainsPoint(%v) = %v, want false", edge, pt, got)
+		}
+	}
+	if got := edgeTarget.setMaxError(maxErr); got {
+		t.Errorf("MaxDistanceToEdgeTarget.setMaxError(%v) = %v, want false", maxErr, got)
+	}
+}
+
+func TestMaxDistanceToCellTargetMaxError(t *testing.T) {
+	p1 := parsePoint("0:1")
+	maxErr := s1.ChordAngleFromAngle(0.01)
+
+	cellTarget := NewMaxDistanceToCellTarget(CellFromPoint(p1))
+	if got := cellTarget.setMaxError(maxErr); got {
+		t.Errorf("MaxDistanceToCellTarget.setMaxError(%v) = %v, want false", maxErr, got)
+	}
+}
+
+func TestMaxDistanceToShapeIndexTargetUpdatePointAndMaxError(t *testing.T) {
+	var maxD maxDistance
+	center := parsePoint("0:0")
+	// Use the frame's x-axis so far is 90 degrees from center and directly
+	// opposite loop.Vertex(20) (exact maximum distance 92 degrees).
+	frame := getFrame(center)
+	far := frame.col(0)
+	maxErr := s1.ChordAngleFromAngle(0.01)
+
+	// Build an index with >30 edges so default queries use the indexed path
+	// rather than falling back to brute force.
+	loop := RegularLoop(center, s1.Angle(2)*s1.Degree, 40)
+	idx := NewShapeIndex()
+	idx.Add(loop)
+	idxTarget := NewMaxDistanceToShapeIndexTarget(idx)
+
+	// Run exact-distance queries before setting maxError so maxError does not
+	// relax precision on the indexed vs. brute-force comparison.
+	dIndexed, ok := idxTarget.updateDistanceToPoint(far, maxD.infinity())
+	if !ok {
+		t.Fatalf("MaxDistanceToShapeIndexTarget(indexed).updateDistanceToPoint(%v, inf) = false, want true", far)
+	}
+	idxTarget.setUseBruteForce(true)
+	dBF, ok := idxTarget.updateDistanceToPoint(far, maxD.infinity())
+	if !ok {
+		t.Fatalf("MaxDistanceToShapeIndexTarget(bruteForce).updateDistanceToPoint(%v, inf) = false, want true", far)
+	}
+	gotIndexed := dIndexed.chordAngle().Angle().Degrees()
+	gotBF := dBF.chordAngle().Angle().Degrees()
+	const wantDeg = 92.0
+	if math.Abs(gotIndexed-wantDeg) > 1e-12 {
+		t.Errorf("MaxDistanceToShapeIndexTarget(indexed).updateDistanceToPoint(%v) = %v deg, want %v deg", far, gotIndexed, wantDeg)
+	}
+	if math.Abs(gotBF-wantDeg) > 1e-12 {
+		t.Errorf("MaxDistanceToShapeIndexTarget(bruteForce).updateDistanceToPoint(%v) = %v deg, want %v deg", far, gotBF, wantDeg)
+	}
+	if math.Abs(gotIndexed-gotBF) > 1e-12 {
+		t.Errorf("MaxDistanceToShapeIndexTarget indexed (%v deg) != bruteForce (%v deg)", gotIndexed, gotBF)
+	}
+
+	if got := idxTarget.setMaxError(maxErr); !got {
+		t.Errorf("MaxDistanceToShapeIndexTarget.setMaxError(%v) = %v, want true", maxErr, got)
 	}
 }
