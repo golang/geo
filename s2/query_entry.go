@@ -14,8 +14,6 @@
 
 package s2
 
-import "container/heap"
-
 // A queryQueueEntry stores CellIDs and distance from a target. It is used by the
 // different S2 Query types to efficiently build their internal priority queue
 // in the optimized algorithm implementations.
@@ -29,65 +27,69 @@ type queryQueueEntry struct {
 
 	// If the CellID belongs to a ShapeIndex, this field stores the
 	// corresponding ShapeIndexCell. Otherwise ID is a proper ancestor of
-	// one or more ShapeIndexCells and this field stores is nil.
+	// one or more ShapeIndexCells and this field is nil.
 	indexCell *ShapeIndexCell
 }
 
 // queryQueue is used by the optimized algorithm to maintain a priority queue of
 // unprocessed CellIDs, sorted in increasing order of distance from the target.
 type queryQueue struct {
-	queue queryPQ
+	queue []queryQueueEntry
 }
 
 // newQueryQueue returns a new initialized queryQueue.
 func newQueryQueue() *queryQueue {
-	q := &queryQueue{
-		queue: make(queryPQ, 0),
+	return &queryQueue{}
+}
+
+// push adds the given entry to this priority queue.
+func (q *queryQueue) push(e queryQueueEntry) {
+	items := append(q.queue, e)
+	i := len(items) - 1
+	for i > 0 {
+		parent := (i - 1) >> 1
+		if !items[i].distance.less(items[parent].distance) {
+			break
+		}
+		items[i], items[parent] = items[parent], items[i]
+		i = parent
 	}
-	heap.Init(&q.queue)
-	return q
+	q.queue = items
 }
 
-// push adds the given entry to the top of this queue.
-func (q *queryQueue) push(e *queryQueueEntry) {
-	heap.Push(&q.queue, e)
-}
-
-// pop returns the top element of this queue.
-func (q *queryQueue) pop() *queryQueueEntry {
-	return heap.Pop(&q.queue).(*queryQueueEntry)
+// pop removes and returns the minimum-distance element of this queue.
+func (q *queryQueue) pop() queryQueueEntry {
+	items := q.queue
+	n := len(items) - 1
+	top := items[0]
+	items[0] = items[n]
+	items[n] = queryQueueEntry{}
+	items = items[:n]
+	q.queue = items
+	i := 0
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		best := left
+		if right := left + 1; right < n && items[right].distance.less(items[left].distance) {
+			best = right
+		}
+		if !items[best].distance.less(items[i].distance) {
+			break
+		}
+		items[i], items[best] = items[best], items[i]
+		i = best
+	}
+	return top
 }
 
 func (q *queryQueue) size() int {
-	return q.queue.Len()
+	return len(q.queue)
 }
 
 func (q *queryQueue) reset() {
+	clear(q.queue)
 	q.queue = q.queue[:0]
-}
-
-// queryPQ is a priority queue that implements the heap interface.
-type queryPQ []*queryQueueEntry
-
-func (q queryPQ) Len() int { return len(q) }
-func (q queryPQ) Less(i, j int) bool {
-	return q[i].distance.less(q[j].distance)
-}
-
-// Swap swaps the two entries.
-func (q queryPQ) Swap(i, j int) {
-	q[i], q[j] = q[j], q[i]
-}
-
-// Push adds the given entry to the queue.
-func (q *queryPQ) Push(x any) {
-	item := x.(*queryQueueEntry)
-	*q = append(*q, item)
-}
-
-// Pop returns the top element of the queue.
-func (q *queryPQ) Pop() any {
-	item := (*q)[len(*q)-1]
-	*q = (*q)[:len(*q)-1]
-	return item
 }

@@ -264,10 +264,9 @@ func NewClosestEdgeQuery(index *ShapeIndex, opts *EdgeQueryOptions) *EdgeQuery {
 		opts = NewClosestEdgeQueryOptions()
 	}
 	e := &EdgeQuery{
-		testedEdges: make(map[ShapeEdgeID]uint32),
-		index:       index,
-		opts:        opts.common,
-		queue:       newQueryQueue(),
+		index: index,
+		opts:  opts.common,
+		queue: newQueryQueue(),
 	}
 
 	return e
@@ -286,10 +285,9 @@ func NewFurthestEdgeQuery(index *ShapeIndex, opts *EdgeQueryOptions) *EdgeQuery 
 		opts = NewFurthestEdgeQueryOptions()
 	}
 	e := &EdgeQuery{
-		testedEdges: make(map[ShapeEdgeID]uint32),
-		index:       index,
-		opts:        opts.common,
-		queue:       newQueryQueue(),
+		index: index,
+		opts:  opts.common,
+		queue: newQueryQueue(),
 	}
 
 	return e
@@ -421,7 +419,6 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts queryOptions) 
 	e.target = target
 	e.searchOpts = opts
 
-	e.testedEdges = make(map[ShapeEdgeID]uint32)
 	e.distanceLimit = target.distance().fromChordAngle(opts.distanceLimit)
 	e.results = make([]EdgeQueryResult, 0)
 
@@ -492,6 +489,13 @@ func (e *EdgeQuery) findEdgesInternal(target distanceTarget, opts queryOptions) 
 		// If the target takes advantage of maxError then we need to avoid
 		// duplicate edges explicitly. (Otherwise it happens automatically.)
 		e.avoidDuplicates = targetUsesMaxError && opts.maxResults > 1
+		if e.avoidDuplicates {
+			if e.testedEdges == nil {
+				e.testedEdges = make(map[ShapeEdgeID]uint32)
+			} else {
+				clear(e.testedEdges)
+			}
+		}
 		e.findEdgesOptimized()
 	}
 }
@@ -547,7 +551,7 @@ func (e *EdgeQuery) findEdgesOptimized() {
 		}
 		// If this is already known to be an index cell, just process it.
 		if entry.indexCell != nil {
-			e.processEdges(entry)
+			e.processEdges(entry.indexCell)
 			continue
 		}
 		// Otherwise split the cell into its four children.  Before adding a
@@ -607,11 +611,7 @@ func (e *EdgeQuery) initQueue() {
 	}
 
 	if e.searchOpts.maxResults == 1 && e.iter.LocatePoint(cb.Center()) {
-		e.processEdges(&queryQueueEntry{
-			distance:  e.target.distance().zero(),
-			id:        e.iter.CellID(),
-			indexCell: e.iter.IndexCell(),
-		})
+		e.processEdges(e.iter.IndexCell())
 		// Skip the rest of the algorithm if we found an intersecting edge.
 		if e.distanceLimit == e.target.distance().zero() {
 			return
@@ -751,8 +751,8 @@ func (e *EdgeQuery) addInitialRange(first, last *ShapeIndexIterator) {
 }
 
 // processEdges processes all the edges of the given index cell.
-func (e *EdgeQuery) processEdges(entry *queryQueueEntry) {
-	for _, clipped := range entry.indexCell.shapes {
+func (e *EdgeQuery) processEdges(indexCell *ShapeIndexCell) {
+	for _, clipped := range indexCell.shapes {
 		shape := e.index.Shape(clipped.shapeID)
 		for j := 0; j < clipped.numEdges(); j++ {
 			e.maybeAddResult(shape, clipped.shapeID, int32(clipped.edges[j]))
@@ -772,12 +772,7 @@ func (e *EdgeQuery) processOrEnqueue(id CellID, indexCell *ShapeIndexCell) {
 			return
 		}
 		if numEdges < minEdgesToEnqueue {
-			// Set "distance" to zero to avoid the expense of computing it.
-			e.processEdges(&queryQueueEntry{
-				distance:  e.target.distance().zero(),
-				id:        id,
-				indexCell: indexCell,
-			})
+			e.processEdges(indexCell)
 			return
 		}
 	}
@@ -795,7 +790,7 @@ func (e *EdgeQuery) processOrEnqueue(id CellID, indexCell *ShapeIndexCell) {
 		dist = dist.sub(e.target.distance().fromChordAngle(e.searchOpts.maxError))
 	}
 
-	e.queue.push(&queryQueueEntry{
+	e.queue.push(queryQueueEntry{
 		distance:  dist,
 		id:        id,
 		indexCell: indexCell,
