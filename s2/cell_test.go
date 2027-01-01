@@ -741,9 +741,6 @@ func maxDistanceToEdgeBruteForce(cell Cell, a, b Point) s1.ChordAngle {
 }
 
 func TestCellDistanceToEdge(t *testing.T) {
-	// TODO: Is it still about 0.1% flaky with a random seed.
-	// TODO(rsned): https://github.com/golang/geo/issues/120
-
 	for range 1000 {
 		cell := CellFromCellID(randomCellID())
 
@@ -757,8 +754,10 @@ func TestCellDistanceToEdge(t *testing.T) {
 		// Pi for vertex distance.
 		expectedError := 1e-12
 		if expectedMin.Radians() > math.Pi/2 {
-			// Max error for ChordAngle as it approaches Pi is about 3e-8.
-			expectedError = 3e-8
+			// Near Pi (length2 ~= 4), ChordAngleBetweenPoints has MaxPointError()
+			// of 18*eps + 16*eps^2 (~4e-15), which maps to ~6.66e-8 rad in float64
+			// when converting to s1.Angle because asin'(1) diverges.
+			expectedError = 7e-8
 		} else if expectedMin.Radians() <= math.Pi/3 {
 			expectedError = 1e-15
 		}
@@ -773,6 +772,35 @@ func TestCellDistanceToEdge(t *testing.T) {
 		if expectedMax.Radians() <= math.Pi/3 && !float64Near(expectedMax.Radians(), actualMax.Radians(), 1e-15) {
 			t.Errorf("%v.MaxDistanceToEdge(%v, %v) = %v, want %v", cell, a, b, actualMax, expectedMax)
 		}
+	}
+}
+
+func TestCellDistanceToEdgeNearAntipodal(t *testing.T) {
+	// Regression test for https://github.com/golang/geo/issues/120:
+	// Near Pi, normalizing cell vertices in UVW vs XYZ order can differ by a few
+	// ULPs in squared chord length near 4.0 (e.g. 3.9999999999999987 vs 4.0),
+	// producing ~4.215e-8 rad difference in Angle() which is well within
+	// ChordAngle.MaxPointError() (~6.66e-8 rad in float64) but exceeded the old
+	// 3e-8 check.
+	cell := CellFromCellID(CellID(8209547051554023408))
+	a := PointFromCoords(0.9414854529204868, 0.05186469164860474, 0.33303933055917173)
+	b := PointFromCoords(0.9414854624793353, 0.05186468597622559, 0.3330393044201538)
+
+	maxErr := s1.StraightChordAngle.MaxPointError()
+	expected := minDistanceToEdgeBruteForce(cell, a, b)
+	actual := cell.DistanceToEdge(a, b)
+
+	if diff := math.Abs(float64(s1.StraightChordAngle) - float64(actual)); diff > maxErr {
+		t.Errorf("%v.DistanceToEdge(%v, %v) = %g (diff %g from StraightChordAngle), want within %g",
+			cell, a, b, actual, diff, maxErr)
+	}
+	if diff := math.Abs(float64(expected) - float64(actual)); diff > maxErr {
+		t.Errorf("%v.DistanceToEdge(%v, %v) length2 diff = %g, want <= %g",
+			cell, a, b, diff, maxErr)
+	}
+	if !float64Near(expected.Angle().Radians(), actual.Angle().Radians(), 7e-8) {
+		t.Errorf("%v.DistanceToEdge(%v, %v) = %v, want %v within 7e-8 rad",
+			cell, a, b, actual.Angle(), expected.Angle())
 	}
 }
 
