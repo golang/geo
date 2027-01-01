@@ -2196,6 +2196,205 @@ func TestLoopDecodeCompressedPreservesValidDepth(t *testing.T) {
 	}
 }
 
+func TestLoopRegionEmptyAndFull(t *testing.T) {
+	empty := EmptyLoop()
+	full := FullLoop()
+	face0 := CellFromCellID(CellIDFromFace(0))
+
+	if got := empty.ContainsCell(face0); got {
+		t.Errorf("EmptyLoop().ContainsCell(%v) = %v, want false", face0.ID(), got)
+	}
+	if got := empty.IntersectsCell(face0); got {
+		t.Errorf("EmptyLoop().IntersectsCell(%v) = %v, want false", face0.ID(), got)
+	}
+	if got := full.ContainsCell(face0); !got {
+		t.Errorf("FullLoop().ContainsCell(%v) = %v, want true", face0.ID(), got)
+	}
+	if got := full.IntersectsCell(face0); !got {
+		t.Errorf("FullLoop().IntersectsCell(%v) = %v, want true", face0.ID(), got)
+	}
+
+	wantFull := CellUnion{
+		CellIDFromFace(0), CellIDFromFace(1), CellIDFromFace(2),
+		CellIDFromFace(3), CellIDFromFace(4), CellIDFromFace(5),
+	}
+	if got := CellUnion(full.CellUnionBound()); !got.Equal(wantFull) {
+		t.Errorf("FullLoop().CellUnionBound() = %v, want %v", got, wantFull)
+	}
+}
+
+func TestLoopRegionCellRelations(t *testing.T) {
+	// Cell-aligned loop exercises conservative ContainsCell (false on exact cell and
+	// boundary-touching children, true on strictly interior descendants), IntersectsCell,
+	// subdivided parent cells, and disjoint opposite-face cells.
+	cellID := CellIDFromString("1/0123")
+	cell := CellFromCellID(cellID)
+	cellLoop := LoopFromCell(cell)
+	if got := cellLoop.ContainsCell(cell); got {
+		t.Errorf("LoopFromCell(%v).ContainsCell(%v) = %v, want false", cellID, cellID, got)
+	}
+	centerLeaf := CellFromPoint(cell.Center())
+	if got := cellLoop.ContainsCell(centerLeaf); !got {
+		t.Errorf("LoopFromCell(%v).ContainsCell(%v) = %v, want true", cellID, centerLeaf.ID(), got)
+	}
+	if got := cellLoop.IntersectsCell(cell); !got {
+		t.Errorf("LoopFromCell(%v).IntersectsCell(%v) = %v, want true", cellID, cellID, got)
+	}
+	parentCell := CellFromCellID(cellID.Parent(cellID.Level() - 1))
+	if got := cellLoop.ContainsCell(parentCell); got {
+		t.Errorf("LoopFromCell(%v).ContainsCell(%v) = %v, want false", cellID, parentCell.ID(), got)
+	}
+	if got := cellLoop.IntersectsCell(parentCell); !got {
+		t.Errorf("LoopFromCell(%v).IntersectsCell(%v) = %v, want true", cellID, parentCell.ID(), got)
+	}
+	face1 := CellFromCellID(CellIDFromFace(1))
+	if got := cellLoop.index.Iterator().LocateCellID(face1.ID()); got != Subdivided {
+		t.Fatalf("LocateCellID(%v) = %v, want Subdivided", face1.ID(), got)
+	}
+	if got := cellLoop.ContainsCell(face1); got {
+		t.Errorf("LoopFromCell(%v).ContainsCell(%v) = %v, want false", cellID, face1.ID(), got)
+	}
+	if got := cellLoop.IntersectsCell(face1); !got {
+		t.Errorf("LoopFromCell(%v).IntersectsCell(%v) = %v, want true", cellID, face1.ID(), got)
+	}
+
+	// A padded loop strictly containing cellID contains both cellID and all 4 children.
+	paddedVerts := make([]Point, 4)
+	face, ci, cj, _ := cellID.faceIJOrientation()
+	paddedUV := ijLevelToBoundUV(ci, cj, cellID.Level()).ExpandedByMargin(2 * (faceClipErrorUVCoord + intersectsRectErrorUVDist))
+	for k, v := range paddedUV.Vertices() {
+		paddedVerts[k] = Point{faceUVToXYZ(face, v.X, v.Y).Normalize()}
+	}
+	paddedLoop := LoopFromPoints(paddedVerts)
+	if got := paddedLoop.ContainsCell(cell); !got {
+		t.Errorf("paddedLoop.ContainsCell(%v) = %v, want true", cellID, got)
+	}
+	for child := cellID.ChildBegin(); child != cellID.ChildEnd(); child = child.Next() {
+		childCell := CellFromCellID(child)
+		if got := cellLoop.ContainsCell(childCell); got {
+			t.Errorf("LoopFromCell(%v).ContainsCell(%v) = %v, want false", cellID, child, got)
+		}
+		if got := paddedLoop.ContainsCell(childCell); !got {
+			t.Errorf("paddedLoop.ContainsCell(%v) = %v, want true", child, got)
+		}
+		if got := cellLoop.IntersectsCell(childCell); !got {
+			t.Errorf("LoopFromCell(%v).IntersectsCell(%v) = %v, want true", cellID, child, got)
+		}
+	}
+
+	farCell := CellFromCellID(CellIDFromFace((cellID.Face() + 3) % 6))
+	if got := cellLoop.ContainsCell(farCell); got {
+		t.Errorf("LoopFromCell(%v).ContainsCell(%v) = %v, want false", cellID, farCell.ID(), got)
+	}
+	if got := cellLoop.IntersectsCell(farCell); got {
+		t.Errorf("LoopFromCell(%v).IntersectsCell(%v) = %v, want false", cellID, farCell.ID(), got)
+	}
+
+	// Regular loop with 32 vertices so ShapeIndex cells contain boundary edges,
+	// exercising boundaryApproxIntersects (both true and false) and descendant checks.
+	center := PointFromLatLng(LatLngFromDegrees(10, 20))
+	reg := RegularLoop(center, s1.Angle(5)*s1.Degree, 32)
+	boundUnion := CellUnion(reg.CellUnionBound())
+	boundUnion.Normalize()
+	if got := boundUnion.ContainsPoint(center); !got {
+		t.Errorf("reg.CellUnionBound().ContainsPoint(%v) = %v, want true", center, got)
+	}
+	if got := reg.CapBound().ContainsPoint(center); !got {
+		t.Errorf("reg.CapBound().ContainsPoint(%v) = %v, want true", center, got)
+	}
+
+	interiorCell := CellFromPoint(center)
+	if got := reg.ContainsCell(interiorCell); !got {
+		t.Errorf("reg.ContainsCell(%v) = %v, want true", interiorCell.ID(), got)
+	}
+	if got := reg.IntersectsCell(interiorCell); !got {
+		t.Errorf("reg.IntersectsCell(%v) = %v, want true", interiorCell.ID(), got)
+	}
+
+	edgeMid := Interpolate(0.5, reg.Vertex(0), reg.Vertex(1))
+	edgeCell := CellFromPoint(edgeMid)
+	if got := reg.ContainsCell(edgeCell); got {
+		t.Errorf("reg.ContainsCell(%v) = %v, want false", edgeCell.ID(), got)
+	}
+	if got := reg.IntersectsCell(edgeCell); !got {
+		t.Errorf("reg.IntersectsCell(%v) = %v, want true", edgeCell.ID(), got)
+	}
+
+	// Nearby outside cell sharing an index cell with boundary edges exercises
+	// boundaryApproxIntersects returning false followed by exterior center check.
+	outsideCell := CellFromPoint(PointFromLatLng(LatLngFromDegrees(15.2, 20)))
+	if got := reg.ContainsCell(outsideCell); got {
+		t.Errorf("reg.ContainsCell(%v) = %v, want false", outsideCell.ID(), got)
+	}
+	if got := reg.IntersectsCell(outsideCell); got {
+		t.Errorf("reg.IntersectsCell(%v) = %v, want false", outsideCell.ID(), got)
+	}
+}
+
+func TestLoopRegionCoverer(t *testing.T) {
+	center := PointFromLatLng(LatLngFromDegrees(10, 20))
+	reg := RegularLoop(center, s1.Angle(5)*s1.Degree, 32)
+	rc := &RegionCoverer{MinLevel: 0, MaxLevel: 12, MaxCells: 16}
+
+	cov := rc.Covering(reg)
+	if len(cov) == 0 {
+		t.Fatalf("RegionCoverer.Covering(reg) = empty, want non-empty")
+	}
+	if got := cov.ContainsPoint(center); !got {
+		t.Errorf("cov.ContainsPoint(%v) = %v, want true", center, got)
+	}
+
+	intCov := rc.InteriorCovering(reg)
+	if len(intCov) == 0 {
+		t.Fatalf("RegionCoverer.InteriorCovering(reg) = empty, want non-empty")
+	}
+	for _, id := range intCov {
+		if got := reg.ContainsCell(CellFromCellID(id)); !got {
+			t.Errorf("reg.ContainsCell(%v) = %v, want true", id, got)
+		}
+	}
+}
+
+func TestLoopShapeChainAccess(t *testing.T) {
+	reg := RegularLoop(PointFromLatLng(LatLngFromDegrees(10, 20)), s1.Angle(5)*s1.Degree, 32)
+	for i := range reg.NumEdges() {
+		wantPos := ChainPosition{ChainID: 0, Offset: i}
+		if got := reg.ChainPosition(i); got != wantPos {
+			t.Errorf("reg.ChainPosition(%d) = %+v, want %+v", i, got, wantPos)
+		}
+		if got, want := reg.ChainEdge(0, i), reg.Edge(i); got != want {
+			t.Errorf("reg.ChainEdge(0, %d) = %v, want %v", i, got, want)
+		}
+	}
+}
+
+func TestLoopInvertEmptyFullAndNormal(t *testing.T) {
+	invEmpty := EmptyLoop()
+	invEmpty.Invert()
+	if got := invEmpty.IsFull(); !got {
+		t.Errorf("EmptyLoop().Invert().IsFull() = %v, want true", got)
+	}
+	invEmpty.Invert()
+	if got := invEmpty.IsEmpty(); !got {
+		t.Errorf("FullLoop().Invert().IsEmpty() = %v, want true", got)
+	}
+
+	center := PointFromLatLng(LatLngFromDegrees(10, 20))
+	outside := PointFromLatLng(LatLngFromDegrees(-10, -160))
+	l := RegularLoop(center, s1.Angle(5)*s1.Degree, 16)
+	origArea := l.Area()
+	l.Invert()
+	if got := l.ContainsPoint(center); got {
+		t.Errorf("inverted.ContainsPoint(%v) = %v, want false", center, got)
+	}
+	if got := l.ContainsPoint(outside); !got {
+		t.Errorf("inverted.ContainsPoint(%v) = %v, want true", outside, got)
+	}
+	if got, want := origArea+l.Area(), 4*math.Pi; math.Abs(got-want) > 1e-11 {
+		t.Errorf("origArea + inverted.Area() = %v, want %v", got, want)
+	}
+}
+
 const (
 	// TODO(roberts): Convert these into changeable flags or parameters.
 	// A loop with a 10km radius and 4096 vertices has an edge length of 15 meters.
