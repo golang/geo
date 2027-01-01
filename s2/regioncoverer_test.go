@@ -17,7 +17,6 @@ package s2
 import (
 	"fmt"
 	"math"
-	"math/rand"
 	"reflect"
 	"testing"
 )
@@ -116,13 +115,13 @@ func checkCoveringTight(t *testing.T, r Region, cover CellUnion, checkTight bool
 func TestCovererRandomCaps(t *testing.T) {
 	rc := &RegionCoverer{MinLevel: 0, MaxLevel: 30, LevelMod: 1, MaxCells: 1}
 	for i := range 1000 {
-		rc.MinLevel = int(rand.Int31n(MaxLevel + 1))
-		rc.MaxLevel = int(rand.Int31n(MaxLevel + 1))
+		rc.MinLevel = randomUniformInt(MaxLevel + 1)
+		rc.MaxLevel = randomUniformInt(MaxLevel + 1)
 		for rc.MinLevel > rc.MaxLevel {
-			rc.MinLevel = int(rand.Int31n(MaxLevel + 1))
-			rc.MaxLevel = int(rand.Int31n(MaxLevel + 1))
+			rc.MinLevel = randomUniformInt(MaxLevel + 1)
+			rc.MaxLevel = randomUniformInt(MaxLevel + 1)
 		}
-		rc.LevelMod = int(1 + rand.Int31n(3))
+		rc.LevelMod = 1 + randomUniformInt(3)
 		rc.MaxCells = skewedInt(10)
 
 		maxArea := math.Min(4*math.Pi, float64(3*rc.MaxCells+1)*AvgAreaMetric.Value(rc.MinLevel))

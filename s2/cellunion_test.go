@@ -296,7 +296,7 @@ func TestCellUnion(t *testing.T) {
 	}
 }
 
-func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *testing.T) {
+func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *testing.T, r ...*rand.Rand) {
 	// Decides whether to add "id" and/or some of its descendants to the test case.
 	// If "selected" is true, then the region covered by "id" *must* be added to
 	// the test case (either by adding "id" itself, or some combination of its
@@ -306,7 +306,7 @@ func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *
 	if id == 0 {
 		// Initial call: decide whether to add cell(s) from each face.
 		for face := range 6 {
-			addCells(CellIDFromFace(face), false, input, expected, t)
+			addCells(CellIDFromFace(face), false, input, expected, t, r...)
 		}
 		return
 	}
@@ -325,7 +325,7 @@ func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *
 	// approximately the same, i.e. we test normalization of cells at all levels.
 	// TODO(rsned): Change this probability to match
 	// absl::Bernoulli(bitgen, 1.0 / (MaxLevel - id.level()))
-	if !selected && oneIn(MaxLevel-id.Level()) {
+	if !selected && oneIn(MaxLevel-id.Level(), r...) {
 		// Once a cell has been selected, the expected output is predetermined.
 		// We then make sure that cells are selected that will normalize to
 		// the desired output.
@@ -341,7 +341,7 @@ func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *
 
 	// If a cell is selected, we add it to "input" with probability 5/6.
 	added := false
-	if selected && !oneIn(6) {
+	if selected && !oneIn(6, r...) {
 		*input = append(*input, id)
 		added = true
 	}
@@ -358,12 +358,12 @@ func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *
 		// (in which case the expected output would not be correct).
 		recurse := false
 		if selected {
-			recurse = oneIn(12)
+			recurse = oneIn(12, r...)
 		} else {
-			recurse = oneIn(4)
+			recurse = oneIn(4, r...)
 		}
 		if recurse && numChildren < 3 {
-			addCells(child, selected, input, expected, t)
+			addCells(child, selected, input, expected, t, r...)
 			numChildren++
 		}
 
@@ -371,7 +371,7 @@ func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *
 		// must ensure that all 4 children (or some combination of their
 		// descendants) are added.
 		if selected && !added {
-			addCells(child, selected, input, expected, t)
+			addCells(child, selected, input, expected, t, r...)
 		}
 	}
 }
@@ -380,9 +380,9 @@ func addCells(id CellID, selected bool, input *[]CellID, expected *[]CellID, t *
 // It might make sense to refactor this to stay more inline with what's current.
 func TestCellUnionNormalizePseudoRandom(t *testing.T) {
 	// TODO(rsned): https://github.com/golang/geo/issues/120
-	// Test is still flaky without a fixed seed. Specify one for now until
-	// issue 120 is fully resolved.
-	random = rand.New(rand.NewSource(1))
+	// Test is still flaky without a fixed seed. Use a local seeded RNG rather
+	// than overwriting package-level random until issue 120 is resolved.
+	rng := rand.New(rand.NewSource(1))
 
 	// Try a bunch of random test cases, and keep track of average statistics
 	// for normalization (to see if they agree with the analysis above).
@@ -394,7 +394,7 @@ func TestCellUnionNormalizePseudoRandom(t *testing.T) {
 	for range iters {
 		input := []CellID{}
 		expected := []CellID{}
-		addCells(CellID(0), false, &input, &expected, t)
+		addCells(CellID(0), false, &input, &expected, t, rng)
 		inSum += len(input)
 		outSum += len(expected)
 		cellunion := CellUnion(input)
@@ -472,7 +472,7 @@ func TestCellUnionNormalizePseudoRandom(t *testing.T) {
 
 		var test []CellID
 		var dummy []CellID
-		addCells(CellID(0), false, &test, &dummy, t)
+		addCells(CellID(0), false, &test, &dummy, t, rng)
 		for _, j := range test {
 			intersects := false
 			contains := false

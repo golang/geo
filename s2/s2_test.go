@@ -17,10 +17,13 @@ package s2
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"math"
 	"math/rand"
 	"os"
+	"testing"
+	"time"
 
 	"github.com/golang/geo/r1"
 	"github.com/golang/geo/r2"
@@ -48,22 +51,34 @@ const (
 )
 
 var (
-	// set up a random generator for use in tests.
-	// Prior to Go 1.20, the default random generator was seeded like Seed(1)
-	// at program startup. Now we seed our local random generator with a
-	// pseduo-random value to get things started. If the flag for the seed
-	// is set, the tests will update it at init() time to reseed with the
-	// requested value.
-	random = rand.New(rand.NewSource(rand.Int63()))
+	// activeSeed records the effective seed selected by TestMain (either from
+	// --s2_random_seed or generated at startup) so full test runs can be
+	// reproduced with --s2_random_seed=<seed>.
+	activeSeed int64
+
+	// random is the package-level RNG used by legacy tests.
+	// TestMain initializes it from activeSeed after flag.Parse().
+	// Because rand.NewSource is not concurrency-safe, tests that use
+	// package-level random must not call t.Parallel().
+	random = rand.New(rand.NewSource(1))
 )
 
-func init() {
-	// Init runs after the default flag parsing has happened, so check
-	// to see if the user specified a different value to use. If so,
-	// reseed the generator with that value.
-	if *s2RandomSeed != 0 {
-		random = rand.New(rand.NewSource(*s2RandomSeed))
+func resolveRandomSeed(flagSeed, nowNano int64) int64 {
+	if flagSeed != 0 {
+		return flagSeed
 	}
+	if nowNano == 0 {
+		return 1
+	}
+	return nowNano
+}
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	activeSeed = resolveRandomSeed(*s2RandomSeed, time.Now().UnixNano())
+	random = rand.New(rand.NewSource(activeSeed))
+	fmt.Fprintf(os.Stderr, "s2: --s2_random_seed=%d\n", activeSeed)
+	os.Exit(m.Run())
 }
 
 // float64Eq reports whether the two values are within the default epsilon.
@@ -88,7 +103,7 @@ func kmToAngle(km float64) s1.Angle {
 // The parameter r will only use the first supplied Rand source even if more are passed in.
 func randomBits(num uint32, r ...*rand.Rand) uint64 {
 	rnd := random
-	if len(r) > 0 {
+	if len(r) > 0 && r[0] != nil {
 		rnd = r[0]
 	}
 	// Make sure the request is for not more than 63 bits.
@@ -108,7 +123,7 @@ func randomBits(num uint32, r ...*rand.Rand) uint64 {
 // https://github.com/golang/geo/issues/131
 func randomUint64(r ...*rand.Rand) uint64 {
 	rnd := random
-	if len(r) > 0 {
+	if len(r) > 0 && r[0] != nil {
 		rnd = r[0]
 	}
 
@@ -159,7 +174,7 @@ func randomPoint(r ...*rand.Rand) Point {
 // randomFrame returns a right-handed coordinate frame (three orthonormal vectors) for
 // a randomly generated point.
 func randomFrame(r ...*rand.Rand) *matrix3x3 {
-	return randomFrameAtPoint(randomPoint(r...))
+	return randomFrameAtPoint(randomPoint(r...), r...)
 }
 
 // randomFrameAtPoint returns a right-handed coordinate frame using the given
@@ -189,7 +204,7 @@ func randomCellIDForLevel(level int, r ...*rand.Rand) CellID {
 // level. The distribution is uniform over the space of cell ids,
 // but only approximately uniform over the surface of the sphere.
 func randomCellID(r ...*rand.Rand) CellID {
-	return randomCellIDForLevel(randomUniformInt(MaxLevel+1), r...)
+	return randomCellIDForLevel(randomUniformInt(MaxLevel+1, r...), r...)
 }
 
 // randomCellUnion returns a CellUnion of the given size of randomly selected cells.
@@ -217,7 +232,7 @@ func concentricLoopsPolygon(center Point, numLoops, verticesPerLoop int) *Polygo
 // The parameter r will only use the first supplied Rand source even if more are passed in.
 func skewedInt(maxLog int, r ...*rand.Rand) int {
 	rnd := random
-	if len(r) > 0 {
+	if len(r) > 0 && r[0] != nil {
 		rnd = r[0]
 	}
 
@@ -367,7 +382,7 @@ func perturbATowardsB(a, b Point, r ...*rand.Rand) Point {
 		// satisfies IsUnitLength().
 		for {
 			b := Point{a.Mul(2 - a.Norm() + 5*(randomFloat64(r...)-0.5)*machineEpsilon64)}
-			if !b.ApproxEqual(a) && b.IsUnit() {
+			if b != a && b.IsUnit() {
 				return b
 			}
 		}
@@ -389,12 +404,12 @@ func perturbATowardsB(a, b Point, r ...*rand.Rand) Point {
 // returns a random point from anywhere on the sphere.
 func perturbedCornerOrMidpoint(p, q Point, r ...*rand.Rand) Point {
 	a := p.Mul(float64(randomUniformInt(3, r...) - 1)).Add(q.Mul(float64(randomUniformInt(3, r...) - 1)))
-	if oneIn(10) {
+	if oneIn(10, r...) {
 		// This perturbation often has no effect except on coordinates
 		// that are zero, in which case the perturbed value is so
 		// small that operations on it often result in underflow.
 		a = a.Add(randomPoint(r...).Mul(randomLogUniformFloat64(1e-300, 1.0, r...)))
-	} else if oneIn(2) {
+	} else if oneIn(2, r...) {
 		// For coordinates near 1 (say > 0.5), this perturbation
 		// yields values that are only a few representable values
 		// away from the initial value.
@@ -474,16 +489,24 @@ type fractal struct {
 	// The distance from the original edge to the middle vertex at each
 	// subdivision step, as a fraction of the original edge length.
 	offsetFraction float64
+
+	// Optional RNG source; nil falls back to the package-level seeded random.
+	rng *rand.Rand
 }
 
 // newFractal returns a new instance of the fractal type with appropriate defaults.
-func newFractal() *fractal {
+func newFractal(r ...*rand.Rand) *fractal {
+	var rng *rand.Rand
+	if len(r) > 0 {
+		rng = r[0]
+	}
 	return &fractal{
 		maxLevel:       -1,
 		minLevel:       -1,
 		dimension:      math.Log(4) / math.Log(3), // standard Koch curve
 		edgeFraction:   0,
 		offsetFraction: 0,
+		rng:            rng,
 	}
 }
 
@@ -543,7 +566,7 @@ func (f *fractal) maxRadiusFactor() float64 {
 // the two endpoints (v0,v4) of an edge, and returns all vertices of the resulting
 // curve up to but not including the endpoint v4.
 func (f *fractal) r2VerticesHelper(v0, v4 r2.Point, level int) []r2.Point {
-	if level >= f.minLevel && oneIn(f.maxLevel-level+1) {
+	if level >= f.minLevel && oneIn(f.maxLevel-level+1, f.rng) {
 		// stop at this level
 		return []r2.Point{v0}
 	}
