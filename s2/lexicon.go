@@ -15,8 +15,6 @@
 package s2
 
 import (
-	"encoding/binary"
-	"hash/adler32"
 	"math"
 	"slices"
 )
@@ -74,6 +72,9 @@ func (l *idSetLexicon) add(ids ...int32) int32 {
 	//
 	// Creates a new slice in order to not alter the supplied values.
 	set := uniqueInt32s(ids)
+	if len(set) == 1 {
+		return set[0]
+	}
 
 	// Non-singleton sets are represented by the bitwise complement of the ID
 	// returned by the sequenceLexicon
@@ -105,14 +106,14 @@ type sequenceLexicon struct {
 	values []int32
 	begins []uint32
 
-	// idSet is a mapping of a sequence hash to sequence index in the lexicon.
-	idSet map[uint32]int32
+	// idSet maps a 64-bit sequence hash to candidate sequence IDs in the lexicon.
+	idSet map[uint64][]int32
 }
 
 func newSequenceLexicon() *sequenceLexicon {
 	return &sequenceLexicon{
 		begins: []uint32{0},
-		idSet:  make(map[uint32]int32),
+		idSet:  make(map[uint64][]int32),
 	}
 }
 
@@ -120,20 +121,23 @@ func newSequenceLexicon() *sequenceLexicon {
 func (l *sequenceLexicon) clear() {
 	l.values = nil
 	l.begins = []uint32{0}
-	l.idSet = make(map[uint32]int32)
+	l.idSet = make(map[uint64][]int32)
 }
 
 // add adds the given value to the lexicon if it is not already present, and
 // returns its ID. IDs are assigned sequentially starting from zero.
 func (l *sequenceLexicon) add(ids []int32) int32 {
-	if id, ok := l.idSet[hashSet(ids)]; ok {
-		return id
+	h := hashSet(ids)
+	for _, id := range l.idSet[h] {
+		if slices.Equal(l.sequence(id), ids) {
+			return id
+		}
 	}
 	l.values = append(l.values, ids...)
 	l.begins = append(l.begins, uint32(len(l.values)))
 
 	id := int32(len(l.begins)) - 2
-	l.idSet[hashSet(ids)] = id
+	l.idSet[h] = append(l.idSet[h], id)
 
 	return id
 }
@@ -149,14 +153,25 @@ func (l *sequenceLexicon) size() int {
 	return len(l.begins) - 1
 }
 
-// hashSet returns a hash of this sequence of int32s.
-func hashSet(s []int32) uint32 {
-	// TODO(roberts): We just need a way to nicely hash all the values down to
-	// a 32-bit value. To ensure no unnecessary dependencies we use the core
-	// library types available to do this. Is there a better option?
-	a := adler32.New()
-	binary.Write(a, binary.LittleEndian, s)
-	return a.Sum32()
+// hashSet returns an FNV-1a 64-bit hash of this sequence of int32s.
+func hashSet(s []int32) uint64 {
+	const (
+		offset64 uint64 = 14695981039346656037
+		prime64  uint64 = 1099511628211
+	)
+	h := offset64
+	for _, v := range s {
+		u := uint32(v)
+		h ^= uint64(u & 0xff)
+		h *= prime64
+		h ^= uint64((u >> 8) & 0xff)
+		h *= prime64
+		h ^= uint64((u >> 16) & 0xff)
+		h *= prime64
+		h ^= uint64((u >> 24) & 0xff)
+		h *= prime64
+	}
+	return h
 }
 
 // uniqueInt32s returns the sorted and uniqued set of int32s from the input.
