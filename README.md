@@ -98,7 +98,7 @@ C++ library.
 Legend:
 
 *   ✅ - Feature Complete
-*   🟡 - Mostly Complete
+*   🟡 - Partially Implemented
 *   ❌ - Not available
 
 ## [ℝ¹](https://pkg.go.dev/github.com/golang/geo/r1) - One-dimensional Cartesian coordinates
@@ -119,8 +119,8 @@ R2Rect   | ✅
 C++ Type      | Go
 :------------ | ---
 R3Vector      | ✅
-R3ExactVector | ✅
-Matrix3x3     | ✅
+R3ExactVector | ✅ (`r3.PreciseVector`)
+Matrix3x3     | ❌ (internal in `s2`)
 
 ## [S¹](https://pkg.go.dev/github.com/golang/geo/s1) - Circular Geometry
 
@@ -145,7 +145,7 @@ S2CellUnion          | ✅
 S2Coords             | ✅
 S2DensityTree        | ❌
 S2DistanceTarget     | ✅
-S2EdgeVector         | ✅
+S2EdgeVectorShape    | ❌ (test helper only)
 S2LatLng             | ✅
 S2LatLngRect         | ✅
 S2LaxLoop            | 🟡
@@ -167,15 +167,15 @@ S2RegionIntersection | ❌
 S2RegionUnion        | ✅
 S2Shape              | ✅
 S2ShapeIndex         | ✅
-S2ShapeIndexRegion   | ❌
+S2ShapeIndexRegion   | 🟡 (bounds only; does not implement `Region`)
 EncodedLaxPolygon    | ❌
 EncodedLaxPolyline   | ❌
 EncodedShapeIndex    | ❌
 EncodedStringVector  | ❌
 EncodedUintVector    | ❌
-IdSetLexicon         | ❌
-ValueSetLexicon      | ❌
-SequenceLexicon      | ❌
+IdSetLexicon         | ❌ (internal in `s2`)
+ValueLexicon         | ❌
+SequenceLexicon      | ❌ (internal in `s2`)
 LaxClosedPolyline    | ❌
 VertexIDLaxLoop      | ❌
 
@@ -207,7 +207,7 @@ S2BufferOperation                | ❌
 S2Builder                        | ❌
 S2BuilderGraph                   | ❌
 S2BuilderLayer                   | ❌
-S2BuilderUtil_\*                 | ❌
+S2BuilderUtil_\*                 | 🟡 (snappers only)
 S2CellIterator                   | ❌
 S2CellIteratorJoin               | ❌
 S2CellRangeIterator              | ❌
@@ -241,16 +241,18 @@ S2ShapeIndexUtil\*               | 🟡
 S2ShapeMeasures                  | ❌
 S2ShapeUtil\*                    | 🟡
 S2Stats                          | ❌
-S2Testing                        | ✅
-S2TextFormat                     | ✅
+S2Testing                        | ❌ (test helpers only)
+S2TextFormat                     | ❌ (test helpers only)
 S2WedgeRelations                 | ✅
 S2WindingOperation               | ❌
 
 
 ### Encode/Decode
 
-Encoding and decoding of S2 types is fully implemented and interoperable with
-C++ and Java.
+Encoding and decoding of core S2 types (`Cap`, `Cell`, `CellID`, `CellUnion`,
+`Loop`, `Point`, `Polygon`, `Polyline`, and `Rect`) is implemented and
+interoperable with C++ and Java. Zero-copy `Encoded*` types are not yet
+implemented.
 
 
 ## Disclaimer
