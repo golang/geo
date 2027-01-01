@@ -429,9 +429,10 @@ func loopShapeIndexGenerator(c Cap, numEdges int, index *ShapeIndex) {
 // fractalLoopShapeIndexGenerator generates a fractal loop that approximately
 // fills the given Cap.
 func fractalLoopShapeIndexGenerator(c Cap, numEdges int, index *ShapeIndex) {
-	fractal := newFractal()
-	fractal.setLevelForApproxMaxEdges(numEdges)
-	index.Add(fractal.makeLoop(randomFrameAtPoint(c.Center()), c.Radius()))
+	fractal := NewFractal(nil)
+	fractal.SetLevelForApproxMaxEdges(numEdges)
+	frame := randomFrameAtPoint(c.Center())
+	index.Add(fractal.MakeLoopForFrame(frame.col(0), frame.col(1), frame.col(2), c.Radius()))
 }
 
 // pointCloudShapeIndexGenerator generates a cloud of points that approximately
