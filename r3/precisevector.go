@@ -92,13 +92,57 @@ func NewPreciseVector(x, y, z float64) PreciseVector {
 	}
 }
 
-// Vector returns this precise vector converted to a Vector.
+// Vector returns this precise vector converted to a normalized Vector,
+// scaling exponents as necessary to avoid float64 underflow or overflow
+// without mutating v.
 func (v PreciseVector) Vector() Vector {
-	// The accuracy flag is ignored on these conversions back to float64.
-	x, _ := v.X.Float64()
-	y, _ := v.Y.Float64()
-	z, _ := v.Z.Float64()
-	return Vector{x, y, z}.Normalize()
+	if v.IsZero() {
+		return Vector{}
+	}
+	// Track exponent bounds across non-zero finite components so we can scale
+	// extreme exponents without losing precision or overflowing/underflowing float64.
+	var minExp, maxExp int
+	hasExp := false
+	for _, c := range [3]*big.Float{v.X, v.Y, v.Z} {
+		if c.Sign() != 0 && !c.IsInf() {
+			e := c.MantExp(nil)
+			if !hasExp {
+				minExp, maxExp = e, e
+				hasExp = true
+			} else {
+				minExp = min(minExp, e)
+				maxExp = max(maxExp, e)
+			}
+		}
+	}
+	// Fast path: when all non-zero finite components are normal float64 values
+	// and maxExp is safely inside the normal range so Norm() cannot overflow or
+	// underflow, convert directly without allocating temporary big.Floats.
+	if !hasExp || (minExp >= -1021 && maxExp >= -450 && maxExp <= 450) {
+		x, _ := v.X.Float64()
+		y, _ := v.Y.Float64()
+		z, _ := v.Z.Float64()
+		return Vector{x, y, z}.Normalize()
+	}
+	var mant big.Float
+	scale := func(c *big.Float) float64 {
+		if c.Sign() == 0 {
+			return 0
+		}
+		if c.IsInf() {
+			f, _ := c.Float64()
+			return f
+		}
+		e := c.MantExp(&mant)
+		diff := int64(e) - int64(maxExp)
+		if diff <= -1075 {
+			return 0
+		}
+		mant.SetMantExp(&mant, int(diff))
+		f, _ := mant.Float64()
+		return f
+	}
+	return Vector{scale(v.X), scale(v.Y), scale(v.Z)}.Normalize()
 }
 
 // Equal reports whether v and ov are equal.

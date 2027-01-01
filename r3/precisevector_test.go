@@ -15,6 +15,7 @@
 package r3
 
 import (
+	"math"
 	"math/big"
 	"testing"
 )
@@ -22,6 +23,11 @@ import (
 // preciseEq compares two big.Floats and checks if the are the same.
 func preciseEq(a, b *big.Float) bool {
 	return a.SetPrec(MaxPrec).Cmp(b.SetPrec(MaxPrec)) == 0
+}
+
+func scalePow2(coeff float64, shift int) *big.Float {
+	f := new(big.Float).SetPrec(64).SetFloat64(coeff)
+	return f.SetMantExp(f, shift)
 }
 
 func TestPreciseRoundtrip(t *testing.T) {
@@ -38,6 +44,226 @@ func TestPreciseRoundtrip(t *testing.T) {
 		if got, want := PreciseVectorFromVector(test.v).Vector(), test.v.Normalize(); !got.ApproxEqual(want) {
 			t.Errorf("PreciseVectorFromVector(%v).Vector() = %v, want %v", test.v, got, want)
 		}
+	}
+}
+
+func assertExponentBounds(t *testing.T, v PreciseVector, wantMin, wantMax int) {
+	t.Helper()
+	var gotMin, gotMax int
+	hasExp := false
+	for _, c := range [3]*big.Float{v.X, v.Y, v.Z} {
+		if c.Sign() == 0 || c.IsInf() {
+			continue
+		}
+		e := c.MantExp(nil)
+		if !hasExp {
+			gotMin, gotMax = e, e
+			hasExp = true
+		} else {
+			gotMin = min(gotMin, e)
+			gotMax = max(gotMax, e)
+		}
+	}
+	if !hasExp || gotMin != wantMin || gotMax != wantMax {
+		t.Fatalf("(%v) exponent bounds = (%d, %d) (hasExp=%v), want (%d, %d)", v, gotMin, gotMax, hasExp, wantMin, wantMax)
+	}
+}
+
+func TestPreciseVectorScaling(t *testing.T) {
+	a := NewPreciseVector(1, 0, 0)
+	b := NewPreciseVector(1, 2e-300, 0)
+	cross := a.Cross(b) // (0, 0, 2e-300)
+	cross2 := cross.Mul(cross.Z)
+
+	huge := NewPreciseVector(1e300, 2e300, 0)
+	huge2 := huge.Mul(huge.X)
+
+	tests := []struct {
+		name string
+		v    PreciseVector
+		want Vector
+	}{
+		{
+			name: "cross_near_underflow",
+			v:    cross2,
+			want: Vector{0, 0, 1},
+		},
+		{
+			name: "huge_squared",
+			v:    huge2,
+			want: Vector{1 / math.Sqrt(5), 2 / math.Sqrt(5), 0},
+		},
+		{
+			name: "neg_extreme_small",
+			v:    PreciseVector{X: scalePow2(-3, -2000), Y: scalePow2(-4, -2000), Z: precInt(0)},
+			want: Vector{-0.6, -0.8, 0},
+		},
+		{
+			name: "neg_extreme_large",
+			v:    PreciseVector{X: scalePow2(-3, 2000), Y: scalePow2(4, 2000), Z: scalePow2(-12, 2000)},
+			want: Vector{-3.0 / 13, 4.0 / 13, -12.0 / 13},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.v.Vector(); !got.IsUnit() || got.Sub(tc.want).Norm() > 1e-15 {
+				t.Errorf("(%v).Vector() = %v, want %v", tc.v, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreciseVectorScalingBoundaries(t *testing.T) {
+	// For {3, 4, 0}, 4*2^shift has MantExp == shift+3 and 3*2^shift has shift+2.
+	tests := []struct {
+		name       string
+		v          PreciseVector
+		want       Vector
+		wantMinExp int
+		wantMaxExp int
+	}{
+		{
+			name:       "boundary_max_exp_neg451",
+			v:          PreciseVector{X: scalePow2(3, -454), Y: scalePow2(4, -454), Z: precInt(0)},
+			want:       Vector{0.6, 0.8, 0},
+			wantMinExp: -452,
+			wantMaxExp: -451,
+		},
+		{
+			name:       "boundary_max_exp_neg450",
+			v:          PreciseVector{X: scalePow2(3, -453), Y: scalePow2(4, -453), Z: precInt(0)},
+			want:       Vector{0.6, 0.8, 0},
+			wantMinExp: -451,
+			wantMaxExp: -450,
+		},
+		{
+			name:       "boundary_max_exp_pos450",
+			v:          PreciseVector{X: scalePow2(3, 447), Y: scalePow2(4, 447), Z: precInt(0)},
+			want:       Vector{0.6, 0.8, 0},
+			wantMinExp: 449,
+			wantMaxExp: 450,
+		},
+		{
+			name:       "boundary_max_exp_pos451",
+			v:          PreciseVector{X: scalePow2(3, 448), Y: scalePow2(4, 448), Z: precInt(0)},
+			want:       Vector{0.6, 0.8, 0},
+			wantMinExp: 450,
+			wantMaxExp: 451,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assertExponentBounds(t, tc.v, tc.wantMinExp, tc.wantMaxExp)
+			if got := tc.v.Vector(); !got.IsUnit() || got.Sub(tc.want).Norm() > 1e-15 {
+				t.Errorf("(%v).Vector() = %v, want %v", tc.v, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreciseVectorScalingExact(t *testing.T) {
+	// Full 53-bit mantissa (1 + 2^-52): at shift -1023 (MantExp == -1022,
+	// subnormal in float64), taking the fast path would round off the lowest
+	// mantissa bit and fail exact equality.
+	fullMant := math.Nextafter(1, 2)
+
+	tests := []struct {
+		name       string
+		v          PreciseVector
+		want       Vector
+		wantMinExp int
+		wantMaxExp int
+	}{
+		{
+			name:       "wide_spread_underflowing_secondary",
+			v:          PreciseVector{X: scalePow2(1, -451), Y: scalePow2(1, -1080), Z: precInt(0)},
+			want:       Vector{1, math.Ldexp(1, -629), 0},
+			wantMinExp: -1079,
+			wantMaxExp: -450,
+		},
+		{
+			// Exponent spread > 2^31 would overflow 32-bit int subtraction e - maxExp.
+			name:       "huge_exponent_spread",
+			v:          PreciseVector{X: scalePow2(1, 1<<30), Y: scalePow2(1, -(1<<30)-2), Z: precInt(0)},
+			want:       Vector{1, 0, 0},
+			wantMinExp: -(1 << 30) - 1,
+			wantMaxExp: (1 << 30) + 1,
+		},
+		{
+			name:       "min_exp_neg1021_fast_path",
+			v:          PreciseVector{X: scalePow2(1, -451), Y: scalePow2(fullMant, -1022), Z: precInt(0)},
+			want:       Vector{1, math.Ldexp(fullMant, -571), 0},
+			wantMinExp: -1021,
+			wantMaxExp: -450,
+		},
+		{
+			name:       "min_exp_neg1022_scaled_path",
+			v:          PreciseVector{X: scalePow2(1, -451), Y: scalePow2(fullMant, -1023), Z: precInt(0)},
+			want:       Vector{1, math.Ldexp(fullMant, -572), 0},
+			wantMinExp: -1022,
+			wantMaxExp: -450,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assertExponentBounds(t, tc.v, tc.wantMinExp, tc.wantMaxExp)
+			if got := tc.v.Vector(); got != tc.want {
+				t.Errorf("(%v).Vector() = %v, want %v", tc.v, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreciseVectorImmutability(t *testing.T) {
+	a := NewPreciseVector(1, 0, 0)
+	b := NewPreciseVector(1, 2e-300, 0)
+	cross := a.Cross(b)
+	v := cross.Mul(cross.Z)
+
+	origX := new(big.Float).Copy(v.X)
+	origY := new(big.Float).Copy(v.Y)
+	origZ := new(big.Float).Copy(v.Z)
+
+	_ = v.Vector()
+
+	if v.X.Cmp(origX) != 0 || v.Y.Cmp(origY) != 0 || v.Z.Cmp(origZ) != 0 {
+		t.Errorf("(%v).Vector() mutated receiver: got (%v, %v, %v), want (%v, %v, %v)", v, v.X, v.Y, v.Z, origX, origY, origZ)
+	}
+}
+
+func TestPreciseVectorInf(t *testing.T) {
+	// Inf components (pure Inf and mixed Inf + extreme finite with maxExp >= 1075)
+	// must not drop Inf to 0 (which would falsely yield (1, 0, 0)).
+	posInf := new(big.Float).SetPrec(64).SetInf(false)
+	tests := []struct {
+		name  string
+		v     PreciseVector
+		check func(Vector) bool
+		want  string
+	}{
+		{
+			name:  "pure_inf",
+			v:     PreciseVector{X: posInf, Y: precInt(0), Z: precInt(0)},
+			check: func(got Vector) bool { return math.IsNaN(got.X) && got.Y == 0 && got.Z == 0 },
+			want:  "(NaN, 0, 0)",
+		},
+		{
+			name:  "mixed_inf_large_finite",
+			v:     PreciseVector{X: scalePow2(1, 2000), Y: posInf, Z: precInt(0)},
+			check: func(got Vector) bool { return got.X == 0 && math.IsNaN(got.Y) && got.Z == 0 },
+			want:  "(0, NaN, 0)",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.v.Vector(); !tc.check(got) {
+				t.Errorf("(%v).Vector() = %v, want %s", tc.v, got, tc.want)
+			}
+		})
 	}
 }
 
