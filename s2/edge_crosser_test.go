@@ -217,6 +217,73 @@ func testCrossing(t *testing.T, msg string, a, b, c, d Point, robust Crossing, e
 	}
 }
 
+func TestEdgeCrosserNonFinite(t *testing.T) {
+	nan := math.NaN()
+	posInf := math.Inf(1)
+	negInf := math.Inf(-1)
+
+	p := PointFromCoords(1, 0, 0)
+	q := PointFromCoords(0, 1, 0)
+	r := PointFromCoords(0, 0, 1)
+	s := PointFromCoords(1, 1, 1)
+
+	nonFinitePoints := []struct {
+		name string
+		pt   Point
+	}{
+		{name: "allNaN", pt: Point{r3.Vector{X: nan, Y: nan, Z: nan}}},
+		{name: "nanX", pt: Point{r3.Vector{X: nan, Y: 1, Z: 0}}},
+		{name: "nanY", pt: Point{r3.Vector{X: 1, Y: nan, Z: 0}}},
+		{name: "nanZ", pt: Point{r3.Vector{X: 1, Y: 0, Z: nan}}},
+		{name: "posInfX", pt: Point{r3.Vector{X: posInf, Y: 1, Z: 0}}},
+		{name: "negInfY", pt: Point{r3.Vector{X: 1, Y: negInf, Z: 0}}},
+	}
+
+	for _, tc := range nonFinitePoints {
+		nf := tc.pt
+		t.Run(tc.name, func(t *testing.T) {
+			cases := []struct {
+				desc       string
+				a, b, c, d Point
+			}{
+				{desc: "all non-finite", a: nf, b: nf, c: nf, d: nf},
+				{desc: "pos a", a: nf, b: q, c: r, d: s},
+				{desc: "pos b", a: p, b: nf, c: r, d: s},
+				{desc: "pos c", a: p, b: q, c: nf, d: s},
+				{desc: "pos d", a: p, b: q, c: r, d: nf},
+				{desc: "shared vertex a==c with d non-finite", a: p, b: q, c: p, d: nf},
+				{desc: "shared vertex a==d with c non-finite", a: p, b: q, c: nf, d: p},
+				{desc: "shared vertex b==c with d non-finite", a: p, b: q, c: q, d: nf},
+				{desc: "shared vertex b==d with c non-finite", a: p, b: q, c: nf, d: q},
+				{desc: "shared vertex b==c with a non-finite", a: nf, b: q, c: q, d: r},
+				{desc: "shared vertex a==c with b non-finite", a: p, b: nf, c: p, d: r},
+			}
+
+			for _, c := range cases {
+				if got := CrossingSign(c.a, c.b, c.c, c.d); got != DoNotCross {
+					t.Errorf("%s: CrossingSign(%v, %v, %v, %v) = %v, want DoNotCross",
+						c.desc, c.a, c.b, c.c, c.d, got)
+				}
+				if EdgeOrVertexCrossing(c.a, c.b, c.c, c.d) {
+					t.Errorf("%s: EdgeOrVertexCrossing(%v, %v, %v, %v) = true, want false",
+						c.desc, c.a, c.b, c.c, c.d)
+				}
+
+				crosser := NewChainEdgeCrosser(c.a, c.b, c.c)
+				if got := crosser.ChainCrossingSign(c.d); got != DoNotCross {
+					t.Errorf("%s: ChainCrossingSign(%v, %v, %v, %v) = %v, want DoNotCross",
+						c.desc, c.a, c.b, c.c, c.d, got)
+				}
+				crosser.RestartAt(c.c)
+				if crosser.EdgeOrVertexChainCrossing(c.d) {
+					t.Errorf("%s: EdgeOrVertexChainCrossing(%v, %v, %v, %v) = true, want false",
+						c.desc, c.a, c.b, c.c, c.d)
+				}
+			}
+		})
+	}
+}
+
 // TODO(roberts): Differences from C++:
 // TestEdgeCrosserCollinearEdgesThatDontTouch
 // TestEdgeCrosserCoincidentZeroLengthEdgesThatDontTouch

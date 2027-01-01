@@ -108,6 +108,9 @@ func (p Point) PointCross(op Point) Point {
 //	(4) If a == b or b == c, then OrderedCCW(a,b,c,o) is true
 //	(5) Otherwise if a == c, then OrderedCCW(a,b,c,o) is false
 func OrderedCCW(a, b, c, o Point) bool {
+	if !isFinitePoint(a) || !isFinitePoint(b) || !isFinitePoint(c) || !isFinitePoint(o) {
+		return false
+	}
 	sum := 0
 	if RobustSign(b, o, a) != Clockwise {
 		sum++
