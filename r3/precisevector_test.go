@@ -15,6 +15,7 @@
 package r3
 
 import (
+	"math"
 	"math/big"
 	"testing"
 )
@@ -518,4 +519,99 @@ func TestPreciseVectorIsZero(t *testing.T) {
 			t.Errorf("%s.IsZero() = %v, want %v", test.have, got, test.want)
 		}
 	}
+}
+
+var benchmarkPreciseVectorScales = []struct {
+	name  string
+	scale float64
+}{
+	{name: "unit", scale: 1.0},
+	{name: "nearUnderflow", scale: 1e-160},
+}
+
+func BenchmarkPreciseVectorFromVector(b *testing.B) {
+	const batchSize = 256
+	for _, tc := range benchmarkPreciseVectorScales {
+		b.Run("scale="+tc.name, func(b *testing.B) {
+			vecs, _ := makeBenchmarkPreciseVectors(batchSize, tc.scale)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				PreciseVectorFromVector(vecs[i&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkPreciseVectorCross(b *testing.B) {
+	const batchSize = 256
+	for _, tc := range benchmarkPreciseVectorScales {
+		b.Run("scale="+tc.name, func(b *testing.B) {
+			_, pvecs := makeBenchmarkPreciseVectors(batchSize, tc.scale)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				pvecs[i&(batchSize-1)].Cross(pvecs[(i*7+13)&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkPreciseVectorDot(b *testing.B) {
+	const batchSize = 256
+	for _, tc := range benchmarkPreciseVectorScales {
+		b.Run("scale="+tc.name, func(b *testing.B) {
+			_, pvecs := makeBenchmarkPreciseVectors(batchSize, tc.scale)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				pvecs[i&(batchSize-1)].Dot(pvecs[(i*7+13)&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkPreciseVectorToVector(b *testing.B) {
+	const batchSize = 256
+	for _, tc := range benchmarkPreciseVectorScales {
+		b.Run("scale="+tc.name, func(b *testing.B) {
+			_, pvecs := makeBenchmarkPreciseVectors(batchSize, tc.scale)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				pvecs[i&(batchSize-1)].Vector()
+				i++
+			}
+		})
+	}
+}
+
+// makeBenchmarkPreciseVectors distributes n directions across the unit sphere
+// using a Fibonacci spiral and scales them by scale. For sub-unit scales it
+// mixes magnitudes across elements so exponent scaling and float64 square
+// underflow paths are exercised.
+func makeBenchmarkPreciseVectors(n int, scale float64) ([]Vector, []PreciseVector) {
+	const goldenAngle = 2 * math.Pi / (math.Phi * math.Phi)
+	vecs := make([]Vector, n)
+	pvecs := make([]PreciseVector, n)
+	for i := range n {
+		z := 1.0 - 2.0*(float64(i)+0.5)/float64(n)
+		r := math.Sqrt(math.Max(0, 1.0-z*z))
+		theta := goldenAngle * float64(i)
+		s := scale
+		if scale < 1.0 && i%2 == 1 {
+			s *= 1e-4
+		}
+		v := Vector{
+			X: r * math.Cos(theta),
+			Y: r * math.Sin(theta),
+			Z: z,
+		}.Normalize().Mul(s)
+		vecs[i] = v
+		pvecs[i] = PreciseVectorFromVector(v)
+	}
+	return vecs, pvecs
 }

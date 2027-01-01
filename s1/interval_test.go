@@ -616,3 +616,103 @@ func TestIntervalProject(t *testing.T) {
 		}
 	}
 }
+
+var benchmarkIntervalKinds = []struct {
+	name     string
+	inverted bool
+}{
+	{name: "normal", inverted: false},
+	{name: "inverted", inverted: true},
+}
+
+func BenchmarkIntervalContains(b *testing.B) {
+	const batchSize = 256
+	pts := make([]float64, batchSize)
+	for i := range pts {
+		pts[i] = -math.Pi + 2*math.Pi*(float64((i*53+7)%batchSize)+0.5)/float64(batchSize)
+	}
+	for _, tc := range benchmarkIntervalKinds {
+		b.Run("kind="+tc.name, func(b *testing.B) {
+			intervals := makeBenchmarkIntervals(batchSize, tc.inverted)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				intervals[i&(batchSize-1)].Contains(pts[(i*3)&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkIntervalIntersects(b *testing.B) {
+	const batchSize = 256
+	for _, tc := range benchmarkIntervalKinds {
+		b.Run("kind="+tc.name, func(b *testing.B) {
+			intervals := makeBenchmarkIntervals(batchSize, tc.inverted)
+			others := intervals
+			if tc.inverted {
+				others = makeBenchmarkIntervals(batchSize, false)
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				intervals[i&(batchSize-1)].Intersects(others[(i*7+13)&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkIntervalUnion(b *testing.B) {
+	const batchSize = 256
+	for _, tc := range benchmarkIntervalKinds {
+		b.Run("kind="+tc.name, func(b *testing.B) {
+			intervals := makeBenchmarkIntervals(batchSize, tc.inverted)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				intervals[i&(batchSize-1)].Union(intervals[(i*7+13)&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkIntervalIntersection(b *testing.B) {
+	const batchSize = 256
+	for _, tc := range benchmarkIntervalKinds {
+		b.Run("kind="+tc.name, func(b *testing.B) {
+			intervals := makeBenchmarkIntervals(batchSize, tc.inverted)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				intervals[i&(batchSize-1)].Intersection(intervals[(i*7+13)&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func makeBenchmarkIntervals(n int, inverted bool) []Interval {
+	intervals := make([]Interval, n)
+	for i := range intervals {
+		// Offset endpoints off -math.Pi so IntervalFromEndpoints does not
+		// canonicalize -Pi to +Pi and flip normal/inverted classification.
+		a := -math.Pi + 2*math.Pi*(float64(i)+0.5)/float64(n)
+		b := -math.Pi + 2*math.Pi*(float64((i*37+19)%n)+0.5)/float64(n)
+		if (a > b) != inverted {
+			a, b = b, a
+		}
+		if a == b {
+			b = math.Min(math.Pi-1e-3, a+0.1)
+			if a == b {
+				a -= 0.1
+			}
+			if inverted {
+				a, b = b, a
+			}
+		}
+		intervals[i] = IntervalFromEndpoints(a, b)
+	}
+	return intervals
+}

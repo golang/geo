@@ -283,3 +283,143 @@ func TestChordAngleExpanded(t *testing.T) {
 		}
 	}
 }
+
+var benchmarkChordAngleRanges = []struct {
+	name   string
+	lo, hi Angle
+}{
+	{name: "small", lo: 1e-7 * Radian, hi: 1e-3 * Radian},
+	{name: "medium", lo: 0.1 * Radian, hi: 1.5 * Radian},
+	{name: "nearPi", lo: (math.Pi - 0.1) * Radian, hi: (math.Pi - 1e-5) * Radian},
+}
+
+func BenchmarkChordAngleFromAngle(b *testing.B) {
+	const batchSize = 1024
+	for _, r := range benchmarkChordAngleRanges {
+		b.Run("range="+r.name, func(b *testing.B) {
+			angles := makeBenchmarkAngles(batchSize, r.lo, r.hi)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				ChordAngleFromAngle(angles[i&(batchSize-1)])
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkChordAngleToAngle(b *testing.B) {
+	const batchSize = 1024
+	for _, r := range benchmarkChordAngleRanges {
+		b.Run("range="+r.name, func(b *testing.B) {
+			cas := makeBenchmarkChordAngles(batchSize, r.lo, r.hi)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				cas[i&(batchSize-1)].Angle()
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkChordAngleAdd(b *testing.B) {
+	const batchSize = 1024
+	smallRange := benchmarkChordAngleRanges[0]
+	for _, r := range benchmarkChordAngleRanges {
+		b.Run("range="+r.name, func(b *testing.B) {
+			cas := makeBenchmarkChordAngles(batchSize, r.lo, r.hi)
+			others := cas
+			if r.name == "nearPi" {
+				// Pair near-pi bases with tiny deltas so c+other < 4.0 and
+				// the sqrt path executes instead of early-clamping to StraightChordAngle.
+				others = makeBenchmarkChordAngles(batchSize, smallRange.lo, 1e-5*Radian)
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				a := cas[i&(batchSize-1)]
+				c := others[(i*7+13)&(batchSize-1)]
+				a.Add(c)
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkChordAngleSub(b *testing.B) {
+	const batchSize = 1024
+	type pair struct{ a, c ChordAngle }
+	for _, r := range benchmarkChordAngleRanges {
+		b.Run("range="+r.name, func(b *testing.B) {
+			cas := makeBenchmarkChordAngles(batchSize, r.lo, r.hi)
+			pairs := make([]pair, batchSize)
+			for j := range pairs {
+				a, c := cas[j], cas[(j*7+13)&(batchSize-1)]
+				if a < c {
+					a, c = c, a
+				}
+				pairs[j] = pair{a: a, c: c}
+			}
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				p := pairs[i&(batchSize-1)]
+				p.a.Sub(p.c)
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkChordAngleSin2(b *testing.B) {
+	const batchSize = 1024
+	for _, r := range benchmarkChordAngleRanges {
+		b.Run("range="+r.name, func(b *testing.B) {
+			cas := makeBenchmarkChordAngles(batchSize, r.lo, r.hi)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				cas[i&(batchSize-1)].Sin2()
+				i++
+			}
+		})
+	}
+}
+
+func BenchmarkChordAngleExpanded(b *testing.B) {
+	const batchSize = 1024
+	for _, r := range benchmarkChordAngleRanges {
+		b.Run("range="+r.name, func(b *testing.B) {
+			cas := makeBenchmarkChordAngles(batchSize, r.lo, r.hi)
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				cas[i&(batchSize-1)].Expanded(1e-6)
+				i++
+			}
+		})
+	}
+}
+
+func makeBenchmarkAngles(n int, lo, hi Angle) []Angle {
+	angles := make([]Angle, n)
+	if n == 1 {
+		angles[0] = lo
+		return angles
+	}
+	for i := range angles {
+		t := float64(i) / float64(n-1)
+		angles[i] = lo + Angle(t)*(hi-lo)
+	}
+	return angles
+}
+
+func makeBenchmarkChordAngles(n int, lo, hi Angle) []ChordAngle {
+	angles := makeBenchmarkAngles(n, lo, hi)
+	cas := make([]ChordAngle, n)
+	for i, a := range angles {
+		cas[i] = ChordAngleFromAngle(a)
+	}
+	return cas
+}

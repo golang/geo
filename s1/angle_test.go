@@ -167,5 +167,44 @@ func TestDegreesVsRadians(t *testing.T) {
 	}
 }
 
-// TODO(roberts): Differences from C++
-//   Benchmarking code.
+func BenchmarkAngleE6ToRadians(b *testing.B) {
+	const batchSize = 1024
+	e6s := make([]int32, batchSize)
+	for i := range e6s {
+		e6s[i] = int32(-180_000_000 + (360_000_000*int64(i))/batchSize)
+	}
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		(Angle(e6s[i&(batchSize-1)]) * E6).Radians()
+		i++
+	}
+}
+
+func BenchmarkAngleRadiansToE6(b *testing.B) {
+	const batchSize = 1024
+	angles := make([]Angle, batchSize)
+	for i := range angles {
+		angles[i] = Angle(-math.Pi + 2*math.Pi*float64(i)/float64(batchSize))
+	}
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		angles[i&(batchSize-1)].E6()
+		i++
+	}
+}
+
+func BenchmarkAngleNormalized(b *testing.B) {
+	const batchSize = 1024
+	angles := make([]Angle, batchSize)
+	for i := range angles {
+		angles[i] = Angle(-5*math.Pi + 10*math.Pi*float64(i)/float64(batchSize))
+	}
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		angles[i&(batchSize-1)].Normalized()
+		i++
+	}
+}
