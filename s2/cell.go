@@ -113,16 +113,37 @@ func (c Cell) SizeST() float64 {
 	return c.id.sizeST(int(c.level))
 }
 
+func (c Cell) vertexUV(k int) (u, v float64) {
+	switch k & 3 {
+	case 0:
+		return c.uv.X.Lo, c.uv.Y.Lo
+	case 1:
+		return c.uv.X.Hi, c.uv.Y.Lo
+	case 2:
+		return c.uv.X.Hi, c.uv.Y.Hi
+	default:
+		return c.uv.X.Lo, c.uv.Y.Hi
+	}
+}
+
 // Vertex returns the normalized k-th vertex of the cell (k = 0,1,2,3) in CCW order
 // (lower left, lower right, upper right, upper left in the UV plane).
+// The index k is reduced modulo 4.
 func (c Cell) Vertex(k int) Point {
-	return Point{c.VertexRaw(k).Normalize()}
+	u, v := c.vertexUV(k)
+	// Compute p in face (X, Y, Z) order so the squared-norm summation matches
+	// VertexRaw(k).Normalize() bit-for-bit across all 6 faces.
+	p := faceUVToXYZ(int(c.face), u, v)
+	invNorm := 1.0 / math.Sqrt(float64(p.X*p.X)+float64(p.Y*p.Y)+float64(p.Z*p.Z))
+	return Point{r3.Vector{X: invNorm * p.X, Y: invNorm * p.Y, Z: invNorm * p.Z}}
 }
 
 // VertexRaw returns the unnormalized k-th vertex of the cell (k = 0,1,2,3) in CCW order
 // (lower left, lower right, upper right, upper left in the UV plane).
+// The index k is reduced modulo 4.
 func (c Cell) VertexRaw(k int) Point {
-	return Point{faceUVToXYZ(int(c.face), c.uv.Vertices()[k].X, c.uv.Vertices()[k].Y)}
+	u, v := c.vertexUV(k)
+	return Point{faceUVToXYZ(int(c.face), u, v)}
 }
 
 // Edge returns the normalized inward-facing normal of the great circle passing through
@@ -522,49 +543,34 @@ func (c *Cell) decode(d *decoder) {
 	*c = CellFromCellID(id)
 }
 
-// vertexChordDist2 returns the squared chord distance from point P to the
-// given corner vertex specified by the Hi or Lo values of each.
-func (c Cell) vertexChordDist2(p Point, xHi, yHi bool) s1.ChordAngle {
-	x := c.uv.X.Lo
-	y := c.uv.Y.Lo
-	if xHi {
-		x = c.uv.X.Hi
+// cornerChordDist2 returns the squared chord distance from unit vector p to the
+// normalized cube-face corner (x, y, 1) with precomputed x2 = x*x, y2 = y*y.
+func cornerChordDist2(p Point, x, y, x2, y2 float64) s1.ChordAngle {
+	invNorm := 1.0 / math.Sqrt(x2+y2+1.0)
+	dx := p.X - x*invNorm
+	dy := p.Y - y*invNorm
+	dz := p.Z - invNorm
+	d2 := dx*dx + dy*dy + dz*dz
+	if d2 > 4.0 {
+		return s1.StraightChordAngle
 	}
-	if yHi {
-		y = c.uv.Y.Hi
-	}
-
-	return ChordAngleBetweenPoints(p, PointFromCoords(x, y, 1))
+	return s1.ChordAngle(d2)
 }
 
 // uEdgeIsClosest reports whether a point P is closer to the interior of the specified
 // Cell edge (either the lower or upper edge of the Cell) or to the endpoints.
-func (c Cell) uEdgeIsClosest(p Point, vHi bool) bool {
-	u0 := c.uv.X.Lo
-	u1 := c.uv.X.Hi
-	v := c.uv.Y.Lo
-	if vHi {
-		v = c.uv.Y.Hi
-	}
+func uEdgeIsClosest(p Point, u0, u1, v float64) bool {
 	// These are the normals to the planes that are perpendicular to the edge
 	// and pass through one of its two endpoints.
-	dir0 := r3.Vector{X: v*v + 1, Y: -u0 * v, Z: -u0}
-	dir1 := r3.Vector{X: v*v + 1, Y: -u1 * v, Z: -u1}
-	return p.Dot(dir0) > 0 && p.Dot(dir1) < 0
+	pxv := p.X * (v*v + 1)
+	return pxv-p.Y*(u0*v)-p.Z*u0 > 0 && pxv-p.Y*(u1*v)-p.Z*u1 < 0
 }
 
 // vEdgeIsClosest reports whether a point P is closer to the interior of the specified
 // Cell edge (either the right or left edge of the Cell) or to the endpoints.
-func (c Cell) vEdgeIsClosest(p Point, uHi bool) bool {
-	v0 := c.uv.Y.Lo
-	v1 := c.uv.Y.Hi
-	u := c.uv.X.Lo
-	if uHi {
-		u = c.uv.X.Hi
-	}
-	dir0 := r3.Vector{X: -u * v0, Y: u*u + 1, Z: -v0}
-	dir1 := r3.Vector{X: -u * v1, Y: u*u + 1, Z: -v1}
-	return p.Dot(dir0) > 0 && p.Dot(dir1) < 0
+func vEdgeIsClosest(p Point, v0, v1, u float64) bool {
+	pyu := p.Y * (u*u + 1)
+	return pyu-p.X*(u*v0)-p.Z*v0 > 0 && pyu-p.X*(u*v1)-p.Z*v1 < 0
 }
 
 // edgeDistance reports the distance from a Point P to a given Cell edge. The point
@@ -592,37 +598,40 @@ func (c Cell) distanceInternal(targetXYZ Point, toInterior bool) s1.ChordAngle {
 	// All calculations are done in the (u,v,w) coordinates of this cell's face.
 	target := faceXYZtoUVW(int(c.face), targetXYZ)
 
+	u0, u1 := c.uv.X.Lo, c.uv.X.Hi
+	v0, v1 := c.uv.Y.Lo, c.uv.Y.Hi
+
 	// Compute dot products with all four upward or rightward-facing edge
 	// normals. dirIJ is the dot product for the edge corresponding to axis
 	// I, endpoint J. For example, dir01 is the right edge of the Cell
 	// (corresponding to the upper endpoint of the u-axis).
-	dir00 := target.X - target.Z*c.uv.X.Lo
-	dir01 := target.X - target.Z*c.uv.X.Hi
-	dir10 := target.Y - target.Z*c.uv.Y.Lo
-	dir11 := target.Y - target.Z*c.uv.Y.Hi
+	dir00 := target.X - target.Z*u0
+	dir01 := target.X - target.Z*u1
+	dir10 := target.Y - target.Z*v0
+	dir11 := target.Y - target.Z*v1
 	inside := true
 	if dir00 < 0 {
 		inside = false // Target is to the left of the cell
-		if c.vEdgeIsClosest(target, false) {
-			return edgeDistance(-dir00, c.uv.X.Lo)
+		if vEdgeIsClosest(target, v0, v1, u0) {
+			return edgeDistance(-dir00, u0)
 		}
 	}
 	if dir01 > 0 {
 		inside = false // Target is to the right of the cell
-		if c.vEdgeIsClosest(target, true) {
-			return edgeDistance(dir01, c.uv.X.Hi)
+		if vEdgeIsClosest(target, v0, v1, u1) {
+			return edgeDistance(dir01, u1)
 		}
 	}
 	if dir10 < 0 {
 		inside = false // Target is below the cell
-		if c.uEdgeIsClosest(target, false) {
-			return edgeDistance(-dir10, c.uv.Y.Lo)
+		if uEdgeIsClosest(target, u0, u1, v0) {
+			return edgeDistance(-dir10, v0)
 		}
 	}
 	if dir11 > 0 {
 		inside = false // Target is above the cell
-		if c.uEdgeIsClosest(target, true) {
-			return edgeDistance(dir11, c.uv.Y.Hi)
+		if uEdgeIsClosest(target, u0, u1, v1) {
+			return edgeDistance(dir11, v1)
 		}
 	}
 	if inside {
@@ -633,10 +642,10 @@ func (c Cell) distanceInternal(targetXYZ Point, toInterior bool) s1.ChordAngle {
 		// arbitrary quadrilaterals after they are projected onto the sphere.
 		// Therefore the simplest approach is just to find the minimum distance to
 		// any of the four edges.
-		return min(edgeDistance(-dir00, c.uv.X.Lo),
-			edgeDistance(dir01, c.uv.X.Hi),
-			edgeDistance(-dir10, c.uv.Y.Lo),
-			edgeDistance(dir11, c.uv.Y.Hi))
+		return min(edgeDistance(-dir00, u0),
+			edgeDistance(dir01, u1),
+			edgeDistance(-dir10, v0),
+			edgeDistance(dir11, v1))
 	}
 
 	// Otherwise, the closest point is one of the four cell vertices. Note that
@@ -644,10 +653,12 @@ func (c Cell) distanceInternal(targetXYZ Point, toInterior bool) s1.ChordAngle {
 	// tests above, because (1) the edges don't meet at right angles and (2)
 	// there are points on the far side of the sphere that are both above *and*
 	// below the cell, etc.
-	return min(c.vertexChordDist2(target, false, false),
-		c.vertexChordDist2(target, true, false),
-		c.vertexChordDist2(target, false, true),
-		c.vertexChordDist2(target, true, true))
+	u0Sq, u1Sq := u0*u0, u1*u1
+	v0Sq, v1Sq := v0*v0, v1*v1
+	return min(cornerChordDist2(target, u0, v0, u0Sq, v0Sq),
+		cornerChordDist2(target, u1, v0, u1Sq, v0Sq),
+		cornerChordDist2(target, u0, v1, u0Sq, v1Sq),
+		cornerChordDist2(target, u1, v1, u1Sq, v1Sq))
 }
 
 // Distance reports the distance from the cell to the given point. Returns zero if
@@ -662,10 +673,14 @@ func (c Cell) MaxDistance(target Point) s1.ChordAngle {
 	// First check the 4 cell vertices.  If all are within the hemisphere
 	// centered around target, the max distance will be to one of these vertices.
 	targetUVW := faceXYZtoUVW(int(c.face), target)
-	maxDist := max(c.vertexChordDist2(targetUVW, false, false),
-		c.vertexChordDist2(targetUVW, true, false),
-		c.vertexChordDist2(targetUVW, false, true),
-		c.vertexChordDist2(targetUVW, true, true))
+	u0, u1 := c.uv.X.Lo, c.uv.X.Hi
+	v0, v1 := c.uv.Y.Lo, c.uv.Y.Hi
+	u0Sq, u1Sq := u0*u0, u1*u1
+	v0Sq, v1Sq := v0*v0, v1*v1
+	maxDist := max(cornerChordDist2(targetUVW, u0, v0, u0Sq, v0Sq),
+		cornerChordDist2(targetUVW, u1, v0, u1Sq, v0Sq),
+		cornerChordDist2(targetUVW, u0, v1, u0Sq, v1Sq),
+		cornerChordDist2(targetUVW, u1, v1, u1Sq, v1Sq))
 
 	if maxDist <= s1.RightChordAngle {
 		return maxDist
