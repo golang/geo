@@ -312,6 +312,38 @@ func (e *EdgeQuery) FindEdges(target distanceTarget) []EdgeQueryResult {
 	return e.findEdges(target, *e.opts)
 }
 
+// FindEdge returns the closest (or furthest) edge for the given target that
+// satisfies the current options. If no edge satisfies the options, the
+// returned EdgeQueryResult has IsEmpty() == true.
+//
+// Note that if opts.IncludeInteriors is true, the returned result may have
+// IsInterior() == true (EdgeID() == -1), indicating that the target intersects
+// the indexed polygon with the given ShapeID.
+func (e *EdgeQuery) FindEdge(target distanceTarget) EdgeQueryResult {
+	return e.findEdge(target, *e.opts)
+}
+
+// Edge returns the endpoints of the given result edge.
+// Requires !r.IsEmpty() && !r.IsInterior(), and r.ShapeID() must still exist
+// in the index.
+func (e *EdgeQuery) Edge(r EdgeQueryResult) Edge {
+	return e.index.Shape(r.ShapeID()).Edge(int(r.EdgeID()))
+}
+
+// Project returns the point on the given result edge that is closest to p, or
+// p itself if r.IsInterior() is true.
+//
+// The result r must come from a closest-edge query (NewClosestEdgeQuery, not
+// NewFurthestEdgeQuery), must satisfy !r.IsEmpty(), and r.ShapeID() must still
+// exist in the index.
+func (e *EdgeQuery) Project(p Point, r EdgeQueryResult) Point {
+	if r.IsInterior() {
+		return p
+	}
+	edge := e.Edge(r)
+	return Project(p, edge.V0, edge.V1)
+}
+
 // Distance reports the distance to the target. If the index or target is empty,
 // returns the EdgeQuery's maximal sentinel.
 //
@@ -801,7 +833,3 @@ func (e *EdgeQuery) processOrEnqueue(id CellID, indexCell *ShapeIndexCell) {
 		indexCell: indexCell,
 	})
 }
-
-// TODO(roberts): Remaining pieces
-// GetEdge
-// Project
