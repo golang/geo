@@ -18,6 +18,8 @@ import (
 	"math"
 	"math/rand"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/golang/geo/r3"
@@ -832,4 +834,100 @@ func TestTrackerSaveAndRestoreStateBefore(t *testing.T) {
 			t.Errorf("after restoreStateBefore(5), isActive = true, want false")
 		}
 	})
+}
+
+type countingRefPointShape struct {
+	Shape
+	calls atomic.Int32
+}
+
+func (s *countingRefPointShape) ReferencePoint() ReferencePoint {
+	s.calls.Add(1)
+	return s.Shape.ReferencePoint()
+}
+
+func TestShapeIndexConcurrentLazyBuild(t *testing.T) {
+	// Concurrent readers triggering maybeApplyUpdates on an unbuilt index must
+	// build the index exactly once without data races.
+	index := NewShapeIndex()
+	counted := &countingRefPointShape{
+		Shape: RegularLoop(PointFromLatLng(LatLngFromDegrees(0, 0)), 5*s1.Degree, 16),
+	}
+	index.Add(counted)
+	for i := 1; i < 20; i++ {
+		index.Add(RegularLoop(PointFromLatLng(LatLngFromDegrees(float64(i), float64(i))), 5*s1.Degree, 16))
+	}
+
+	const numGoroutines = 16
+	start := make(chan struct{})
+	var ready, wg sync.WaitGroup
+	counts := make([]int, numGoroutines)
+	ready.Add(numGoroutines)
+	wg.Add(numGoroutines)
+	for g := range numGoroutines {
+		go func(g int) {
+			defer wg.Done()
+			ready.Done()
+			<-start
+			n := 0
+			for it := index.Iterator(); !it.Done(); it.Next() {
+				n++
+			}
+			counts[g] = n
+		}(g)
+	}
+	ready.Wait()
+	close(start)
+	wg.Wait()
+
+	if got := counted.calls.Load(); got != 1 {
+		t.Errorf("ReferencePoint called %d times during concurrent lazy build, want 1", got)
+	}
+	if counts[0] <= 0 {
+		t.Fatalf("index.Iterator() cell count = %d, want > 0", counts[0])
+	}
+	for g := 1; g < numGoroutines; g++ {
+		if counts[g] != counts[0] {
+			t.Errorf("goroutine %d: index.Iterator() cell count = %d, want %d", g, counts[g], counts[0])
+		}
+	}
+	quadraticValidate(t, index)
+}
+
+type panickingRefPointShape struct {
+	Shape
+}
+
+func (panickingRefPointShape) ReferencePoint() ReferencePoint {
+	panic("boom")
+}
+
+func TestShapeIndexBuildPanicReleasesLock(t *testing.T) {
+	index := NewShapeIndex()
+	index.Add(panickingRefPointShape{
+		Shape: RegularLoop(PointFromLatLng(LatLngFromDegrees(0, 0)), 5*s1.Degree, 4),
+	})
+
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		index.Build()
+	}()
+	if recovered == nil {
+		t.Fatalf("index.Build() did not panic as expected")
+	}
+
+	if !index.mu.TryLock() {
+		t.Fatalf("index.mu.TryLock() = false after panic in index.Build(), want true (lock leaked)")
+	}
+	index.mu.Unlock()
+
+	index.Reset()
+	index.Add(RegularLoop(PointFromLatLng(LatLngFromDegrees(0, 0)), 5*s1.Degree, 4))
+	index.Build()
+	if !index.IsFresh() {
+		t.Errorf("index.IsFresh() = false after Reset and Build, want true")
+	}
 }

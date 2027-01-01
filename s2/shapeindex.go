@@ -831,16 +831,13 @@ func (s *ShapeIndex) isShapeBeingRemoved(shapeID int32) bool {
 
 // maybeApplyUpdates checks if the index pieces have changed, and if so, applies pending updates.
 func (s *ShapeIndex) maybeApplyUpdates() {
-	// TODO(roberts): To avoid acquiring and releasing the mutex on every
-	// query, we should use atomic operations when testing whether the status
-	// is fresh and when updating the status to be fresh. This guarantees
-	// that any thread that sees a status of fresh will also see the
-	// corresponding index updates.
 	if atomic.LoadInt32(&s.status) != fresh {
 		s.mu.Lock()
-		s.applyUpdatesInternal()
-		atomic.StoreInt32(&s.status, fresh)
-		s.mu.Unlock()
+		defer s.mu.Unlock()
+		if atomic.LoadInt32(&s.status) != fresh {
+			s.applyUpdatesInternal()
+			atomic.StoreInt32(&s.status, fresh)
+		}
 	}
 }
 
