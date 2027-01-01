@@ -78,6 +78,143 @@ func TestPointCross(t *testing.T) {
 	}
 }
 
+func TestPointCrossNearParallel(t *testing.T) {
+	a := Point{r3.Vector{X: 1, Y: 0, Z: 0}}
+	b := Point{r3.Vector{X: 1, Y: 1e-200, Z: 0}}
+	cp := a.PointCross(b)
+	if !cp.IsNormalizable() {
+		t.Errorf("%v.PointCross(%v) = %v, want IsNormalizable()", a, b, cp)
+	}
+	wantDir := PointFromCoords(0, 0, 1)
+	if got := (Point{cp.Normalize()}); !got.ApproxEqual(wantDir) {
+		t.Errorf("%v.PointCross(%v).Normalize() = %v, want %v", a, b, got, wantDir)
+	}
+	// Antisymmetry on exact fallback path.
+	rev := b.PointCross(a)
+	if got, want := rev, (Point{cp.Mul(-1)}); got != want {
+		t.Errorf("%v.PointCross(%v) = %v, want %v", b, a, got, want)
+	}
+}
+
+func TestPointCrossOverflowFastPath(t *testing.T) {
+	a := Point{r3.Vector{X: 1e200, Y: 0, Z: 0}}
+	b := Point{r3.Vector{X: 0, Y: 1e200, Z: 0}}
+	cp := a.PointCross(b)
+	if !isFinitePoint(cp) || !cp.IsNormalizable() {
+		t.Errorf("%v.PointCross(%v) = %v, want finite IsNormalizable()", a, b, cp)
+	}
+	wantDir := PointFromCoords(0, 0, 1)
+	if got := (Point{cp.Normalize()}); !got.ApproxEqual(wantDir) {
+		t.Errorf("%v.PointCross(%v).Normalize() = %v, want %v", a, b, got, wantDir)
+	}
+	if rev, wantRev := b.PointCross(a), (Point{cp.Mul(-1)}); rev != wantRev {
+		t.Errorf("%v.PointCross(%v) = %v, want %v", b, a, rev, wantRev)
+	}
+}
+
+func TestPointCrossEqualPoints(t *testing.T) {
+	for _, p := range []Point{
+		PointFromCoords(1, 0, 0),
+		PointFromCoords(0, 1, 0),
+		PointFromCoords(0, 0, 1),
+		PointFromCoords(1, 2, 3),
+	} {
+		got := p.PointCross(p)
+		if !got.IsNormalizable() {
+			t.Errorf("%v.PointCross(%v) = %v, want IsNormalizable()", p, p, got)
+		}
+		if dot := got.Dot(p.Vector); math.Abs(dot) > 1e-15 {
+			t.Errorf("%v.PointCross(%v).Dot(%v) = %v, want ~0", p, p, p, dot)
+		}
+	}
+}
+
+func TestPointCrossAntipodal(t *testing.T) {
+	points := []Point{
+		PointFromCoords(1, 0, 0),
+		PointFromCoords(0, 1, 0),
+		PointFromCoords(0, 0, 1),
+		PointFromCoords(1, 2, 3),
+	}
+	for _, a := range points {
+		anti := Point{a.Mul(-1)}
+		cp := a.PointCross(anti)
+		if !cp.IsNormalizable() {
+			t.Errorf("%v.PointCross(%v) = %v, want IsNormalizable()", a, anti, cp)
+		}
+		if got := RobustSign(a, anti, cp); got != CounterClockwise {
+			t.Errorf("RobustSign(%v, %v, %v.PointCross(%v)) = %v, want CounterClockwise", a, anti, a, anti, got)
+		}
+		// Antisymmetry on symbolic path.
+		rev := anti.PointCross(a)
+		if got, want := rev, (Point{cp.Mul(-1)}); got != want {
+			t.Errorf("%v.PointCross(%v) = %v, want %v", anti, a, got, want)
+		}
+	}
+}
+
+func TestPointCrossSymbolicCollinear(t *testing.T) {
+	// Exercise symbolicPointCrossSorted branches where b.X == b.Y == 0 (b.Z != 0)
+	// and where b == (0,0,0) with a.X/Y != 0 or a == (0,0,-1).
+	tests := []struct {
+		name string
+		a, b Point
+		want Point
+	}{
+		{
+			name: "b_on_z_axis",
+			a:    Point{r3.Vector{X: 0, Y: 0, Z: -1}},
+			b:    Point{r3.Vector{X: 0, Y: 0, Z: 1}},
+			want: Point{r3.Vector{X: 1, Y: 0, Z: 0}},
+		},
+		{
+			name: "b_zero_a_xy_nonzero",
+			a:    Point{r3.Vector{X: -1, Y: 2, Z: 0}},
+			b:    Point{r3.Vector{X: 0, Y: 0, Z: 0}},
+			want: Point{r3.Vector{X: 2, Y: 1, Z: 0}},
+		},
+		{
+			name: "b_zero_a_on_z_axis",
+			a:    Point{r3.Vector{X: 0, Y: 0, Z: -1}},
+			b:    Point{r3.Vector{X: 0, Y: 0, Z: 0}},
+			want: Point{r3.Vector{X: 1, Y: 0, Z: 0}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.a.PointCross(tc.b)
+			if !got.IsNormalizable() {
+				t.Errorf("%v.PointCross(%v) = %v, want IsNormalizable()", tc.a, tc.b, got)
+			}
+			if got != tc.want {
+				t.Errorf("%v.PointCross(%v) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+			if rev, wantRev := tc.b.PointCross(tc.a), (Point{tc.want.Mul(-1)}); rev != wantRev {
+				t.Errorf("%v.PointCross(%v) = %v, want %v", tc.b, tc.a, rev, wantRev)
+			}
+		})
+	}
+}
+
+func TestPointCrossNonFinite(t *testing.T) {
+	unit := PointFromCoords(1, 0, 0)
+	want := Ortho(unit)
+	nonFinite := []Point{
+		{r3.Vector{X: math.NaN(), Y: 0, Z: 0}},
+		{r3.Vector{X: math.Inf(1), Y: 0, Z: 0}},
+		{r3.Vector{X: math.Inf(-1), Y: 0, Z: 0}},
+		{r3.Vector{X: 0, Y: math.Inf(1), Z: 0}},
+	}
+	for _, nf := range nonFinite {
+		if got := unit.PointCross(nf); got != want {
+			t.Errorf("%v.PointCross(%v) = %v, want %v", unit, nf, got, want)
+		}
+		// Must not panic (e.g., big.ErrNaN) when the receiver is non-finite.
+		_ = nf.PointCross(unit)
+		_ = nf.PointCross(nf)
+	}
+}
+
 func TestPointDistance(t *testing.T) {
 	tests := []struct {
 		x1, y1, z1 float64
