@@ -187,11 +187,10 @@ type CellIDSnapper struct {
 
 // TODO(rsned): Add SetLevel method to allow changes to the type.
 
-// NewCellIDSnapper returns a snap function with the default level set.
+// NewCellIDSnapper returns a snap function with the default level (MaxLevel)
+// and its corresponding minimum snap radius set.
 func NewCellIDSnapper() CellIDSnapper {
-	return CellIDSnapper{
-		level: MaxLevel,
-	}
+	return CellIDSnapperForLevel(MaxLevel)
 }
 
 // CellIDSnapperForLevel returns a snap function at the given level.
