@@ -208,6 +208,13 @@ func (e *EdgeCrosser) crossingSign(d Point, bda Direction) Crossing {
 		return DoNotCross
 	}
 
+	// Non-finite points cannot form a valid crossing; reject them before the
+	// shared-vertex check so a partial-NaN/Inf edge sharing a finite vertex
+	// does not return MaybeCross.
+	if !isFinitePoint(e.a) || !isFinitePoint(e.b) || !isFinitePoint(e.c) || !isFinitePoint(d) {
+		return DoNotCross
+	}
+
 	// Otherwise, eliminate the cases where two vertices from different edges are
 	// equal. (These cases could be handled in the code below, but we would rather
 	// avoid calling ExpensiveSign if possible.)
@@ -230,7 +237,7 @@ func (e *EdgeCrosser) crossingSign(d Point, bda Direction) Crossing {
 		bda = expensiveSign(e.a, e.b, d)
 	}
 
-	if bda != e.acb {
+	if e.acb == Indeterminate || bda != e.acb {
 		return DoNotCross
 	}
 

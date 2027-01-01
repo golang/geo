@@ -250,6 +250,9 @@ func stableSign(a, b, c Point) Direction {
 // calling expensiveSign.
 func triageSign(a, b, c Point) Direction {
 	det := a.Cross(b.Vector).Dot(c.Vector)
+	if math.IsInf(det, 0) {
+		return Indeterminate
+	}
 	if det > maxDeterminantError {
 		return CounterClockwise
 	}
@@ -259,14 +262,23 @@ func triageSign(a, b, c Point) Direction {
 	return Indeterminate
 }
 
+// isFinitePoint reports whether all components of p are finite (neither NaN nor Inf).
+func isFinitePoint(p Point) bool {
+	return !math.IsNaN(p.X) && !math.IsInf(p.X, 0) &&
+		!math.IsNaN(p.Y) && !math.IsInf(p.Y, 0) &&
+		!math.IsNaN(p.Z) && !math.IsInf(p.Z, 0)
+}
+
 // expensiveSign reports the direction sign of the points. It returns Indeterminate
-// if two of the input points are the same. It uses multiple-precision arithmetic
-// to ensure that its results are always self-consistent.
+// if two of the input points are the same or any input point is non-finite.
+// It uses multiple-precision arithmetic to ensure that its results are always
+// self-consistent.
 func expensiveSign(a, b, c Point) Direction {
-	// Return Indeterminate if and only if two points are the same.
-	// This ensures RobustSign(a,b,c) == Indeterminate if and only if a == b, b == c, or c == a.
-	// ie. Property 1 of RobustSign.
-	if a == b || b == c || c == a {
+	// Return Indeterminate if two points are the same or any point is
+	// non-finite (avoiding math/big.ErrNaN panics). For finite points,
+	// this ensures RobustSign(a,b,c) == Indeterminate if and only if
+	// a == b, b == c, or c == a (Property 1 of RobustSign).
+	if a == b || b == c || c == a || !isFinitePoint(a) || !isFinitePoint(b) || !isFinitePoint(c) {
 		return Indeterminate
 	}
 
@@ -511,6 +523,10 @@ func CompareDistances(x, a, b Point) int {
 		return sign
 	}
 
+	if !isFinitePoint(x) || !isFinitePoint(a) || !isFinitePoint(b) {
+		return 0
+	}
+
 	sign = exactCompareDistances(r3.PreciseVectorFromVector(x.Vector), r3.PreciseVectorFromVector(a.Vector), r3.PreciseVectorFromVector(b.Vector))
 	if sign != 0 {
 		return sign
@@ -652,11 +668,20 @@ func CompareDistance(x, y Point, r s1.ChordAngle) int {
 	// when the distance limit is near 180 degrees because the ChordAngle
 	// representation itself has has a rounding error of up to 2e-8 radians for
 	// distances near 180 degrees.
-	if r < ca45Degrees {
+	if r >= 0 && r < ca45Degrees {
 		sign = triageCompareSin2Distance(x, y, float64(r))
 		if sign != 0 {
 			return sign
 		}
+	}
+	if !isFinitePoint(x) || !isFinitePoint(y) || math.IsNaN(float64(r)) {
+		return 0
+	}
+	if r.IsInfinity() {
+		return -1
+	}
+	if math.IsInf(float64(r), -1) {
+		return 1
 	}
 	return exactCompareDistance(r3.PreciseVectorFromVector(x.Vector), r3.PreciseVectorFromVector(y.Vector), big.NewFloat(float64(r)).SetPrec(big.MaxPrec))
 }
@@ -666,7 +691,7 @@ func CompareDistance(x, y Point, r s1.ChordAngle) int {
 func triageCompareCosDistance(x, y Point, r2 float64) int {
 	cosXY, cosXYError := cosDistance(x, y)
 	cosR := 1.0 - 0.5*r2
-	cosRError := 2.0 * unitRoundoff64 * cosR
+	cosRError := 2.0 * unitRoundoff64 * math.Abs(cosR)
 	diff := cosXY - cosR
 	err := cosXYError + cosRError
 	if diff > err {
@@ -684,7 +709,7 @@ func triageCompareSin2Distance(x, y Point, r2 float64) int {
 	// Only valid for distance limits < 90 degrees.
 	sin2XY, sin2XYError := sin2Distance(x, y)
 	sin2R := r2 * (1.0 - 0.25*r2)
-	sin2RError := 3.0 * unitRoundoff64 * sin2R
+	sin2RError := 3.0 * unitRoundoff64 * math.Abs(sin2R)
 	diff := sin2XY - sin2R
 	err := sin2XYError + sin2RError
 	if diff > err {
@@ -735,6 +760,9 @@ func SignDotProd(a, b Point) int {
 	if sign != 0 {
 		return sign
 	}
+	if !isFinitePoint(a) || !isFinitePoint(b) {
+		return 0
+	}
 
 	// big.Float.Sign() returns -1/0/+1 already, so the C++
 	// ExactSignDotProd is not necessary.
@@ -756,14 +784,16 @@ func triageSignDotProd(a, b Point) int {
 	const maxError = 3.046875 * machineEpsilon64
 
 	na := a.Dot(b.Vector)
-	if math.Abs(na) <= maxError {
+	if math.IsInf(na, 0) {
 		return 0
 	}
-
-	if na > 0 {
+	if na > maxError {
 		return 1
 	}
-	return -1
+	if na < -maxError {
+		return -1
+	}
+	return 0
 }
 
 // CircleEdgeIntersectionOrdering reports the relative position of two edges crossing
@@ -835,6 +865,9 @@ func CircleEdgeIntersectionOrdering(a, b, c, d, m, n Point) int {
 	if (a == c && b == d) || (a == d && b == c) {
 		return 0
 	}
+	if !isFinitePoint(a) || !isFinitePoint(b) || !isFinitePoint(c) || !isFinitePoint(d) || !isFinitePoint(m) || !isFinitePoint(n) {
+		return 0
+	}
 
 	return exactIntersectionOrdering(
 		r3.PreciseVectorFromVector(a.Vector), r3.PreciseVectorFromVector(b.Vector),
@@ -900,12 +933,15 @@ func triageIntersectionOrdering(a, b, c, d, m, n Point) int {
 	prodab := mdota*ndotb - mdotb*ndota
 	prodcd := mdotc*ndotd - mdotd*ndotc
 
-	if math.Abs(prodab-prodcd) > maxError {
-		if prodab < prodcd {
-			return -1
-		} else {
-			return +1
-		}
+	diff := prodab - prodcd
+	if math.IsInf(diff, 0) {
+		return 0
+	}
+	if diff < -maxError {
+		return -1
+	}
+	if diff > maxError {
+		return +1
 	}
 	return 0
 }

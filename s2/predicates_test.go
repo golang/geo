@@ -1224,6 +1224,159 @@ func TestPredicatesCircleEdgeIntersectionOrdering(t *testing.T) {
 	}
 }
 
+func TestPredicatesNonFiniteInputs(t *testing.T) {
+	nan := math.NaN()
+	posInf := math.Inf(1)
+	negInf := math.Inf(-1)
+
+	nonFinitePoints := []struct {
+		name string
+		pt   Point
+	}{
+		{name: "allNaN", pt: Point{r3.Vector{X: nan, Y: nan, Z: nan}}},
+		{name: "nanX", pt: Point{r3.Vector{X: nan, Y: 1, Z: 0}}},
+		{name: "nanY", pt: Point{r3.Vector{X: 1, Y: nan, Z: 0}}},
+		{name: "nanZ", pt: Point{r3.Vector{X: 1, Y: 0, Z: nan}}},
+		{name: "posInfX", pt: Point{r3.Vector{X: posInf, Y: 1, Z: 0}}},
+		{name: "negInfY", pt: Point{r3.Vector{X: 1, Y: negInf, Z: 0}}},
+		{name: "posInfZ", pt: Point{r3.Vector{X: 1, Y: 0, Z: posInf}}},
+		{name: "negInfZ", pt: Point{r3.Vector{X: 1, Y: 0, Z: negInf}}},
+	}
+
+	p := PointFromCoords(1, 0, 0)
+	q := PointFromCoords(0, 1, 0)
+	r := PointFromCoords(0, 0, 1)
+	s := PointFromCoords(1, 1, 1)
+	m := PointFromCoords(1, 0, 0)
+	n := PointFromCoords(0, 1, 0)
+
+	for _, tc := range nonFinitePoints {
+		nf := tc.pt
+		t.Run(tc.name, func(t *testing.T) {
+			for i, args := range [][3]Point{
+				{nf, p, q},
+				{p, nf, q},
+				{p, q, nf},
+			} {
+				if got := RobustSign(args[0], args[1], args[2]); got != Indeterminate {
+					t.Errorf("pos %d: RobustSign(%v, %v, %v) = %v, want Indeterminate", i, args[0], args[1], args[2], got)
+				}
+				if got := CompareDistances(args[0], args[1], args[2]); got != 0 {
+					t.Errorf("pos %d: CompareDistances(%v, %v, %v) = %d, want 0", i, args[0], args[1], args[2], got)
+				}
+			}
+
+			for i, args := range [][2]Point{
+				{nf, p},
+				{p, nf},
+			} {
+				for _, dist := range []s1.ChordAngle{0, s1.ChordAngle(1), s1.InfChordAngle(), s1.ChordAngle(negInf)} {
+					if got := CompareDistance(args[0], args[1], dist); got != 0 {
+						t.Errorf("pos %d: CompareDistance(%v, %v, %v) = %d, want 0", i, args[0], args[1], dist, got)
+					}
+				}
+				if got := SignDotProd(args[0], args[1]); got != 0 {
+					t.Errorf("pos %d: SignDotProd(%v, %v) = %d, want 0", i, args[0], args[1], got)
+				}
+			}
+
+			for i, args := range [][6]Point{
+				{nf, q, r, s, m, n},
+				{p, nf, r, s, m, n},
+				{p, q, nf, s, m, n},
+				{p, q, r, nf, m, n},
+				{p, q, r, s, nf, n},
+				{p, q, r, s, m, nf},
+			} {
+				if got := CircleEdgeIntersectionOrdering(args[0], args[1], args[2], args[3], args[4], args[5]); got != 0 {
+					t.Errorf("pos %d: CircleEdgeIntersectionOrdering(%v, %v, %v, %v, %v, %v) = %d, want 0",
+						i, args[0], args[1], args[2], args[3], args[4], args[5], got)
+				}
+			}
+
+			for i, args := range [][4]Point{
+				{nf, p, q, r},
+				{p, nf, q, r},
+				{p, q, nf, r},
+				{p, q, r, nf},
+			} {
+				if OrderedCCW(args[0], args[1], args[2], args[3]) {
+					t.Errorf("pos %d: OrderedCCW(%v, %v, %v, %v) = true, want false",
+						i, args[0], args[1], args[2], args[3])
+				}
+			}
+		})
+	}
+}
+
+func TestPredicatesCompareDistanceNonFiniteChordAngle(t *testing.T) {
+	nan := math.NaN()
+	negInf := math.Inf(-1)
+	p := PointFromCoords(1, 0, 0)
+	q := PointFromCoords(0, 1, 0)
+	// Finite large-magnitude points whose float64 dot product overflows to ±Inf.
+	bigX := Point{r3.Vector{X: 1e200, Y: 0, Z: 0}}
+	bigY := Point{r3.Vector{X: 0, Y: 1e200, Z: 0}}
+	bigNegX := Point{r3.Vector{X: -1e200, Y: 0, Z: 0}}
+
+	tests := []struct {
+		name string
+		x, y Point
+		r    s1.ChordAngle
+		want int
+	}{
+		{name: "unit NaN", x: p, y: q, r: s1.ChordAngle(nan), want: 0},
+		{name: "unit +Inf", x: p, y: q, r: s1.InfChordAngle(), want: -1},
+		{name: "unit -Inf", x: p, y: q, r: s1.ChordAngle(negInf), want: 1},
+		{name: "overflowing dot +Inf", x: bigX, y: bigX, r: s1.InfChordAngle(), want: -1},
+		{name: "overflowing dot -Inf", x: bigX, y: bigX, r: s1.ChordAngle(negInf), want: 1},
+		{name: "overflowing dot NaN", x: bigX, y: bigX, r: s1.ChordAngle(nan), want: 0},
+		{name: "overflowing dot same finite r", x: bigX, y: bigX, r: s1.ChordAngle(1), want: -1},
+		{name: "overflowing dot antipodal finite r", x: bigX, y: bigNegX, r: s1.ChordAngle(1), want: 1},
+		{name: "overflowing sin2 finite r", x: bigX, y: bigY, r: s1.ChordAngle(0.25), want: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompareDistance(tc.x, tc.y, tc.r); got != tc.want {
+				t.Errorf("CompareDistance(%v, %v, %v) = %d, want %d", tc.x, tc.y, tc.r, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPredicatesRobustSignCyclicInvarianceInf(t *testing.T) {
+	// Previously (a x b).c == ±Inf bypassed !isFinitePoint in triageSign while
+	// (c x a).b == NaN fell through to Indeterminate, breaking cyclic invariance.
+	for _, inf := range []float64{math.Inf(1), math.Inf(-1)} {
+		a := Point{r3.Vector{X: inf, Y: 1, Z: 1}}
+		b := Point{r3.Vector{X: 1, Y: 2, Z: 1}}
+		c := Point{r3.Vector{X: 1, Y: -1, Z: 1}}
+		s1 := RobustSign(a, b, c)
+		s2 := RobustSign(b, c, a)
+		s3 := RobustSign(c, a, b)
+		if s1 != Indeterminate || s2 != Indeterminate || s3 != Indeterminate {
+			t.Errorf("RobustSign cyclic perms for (%v, %v, %v) = (%v, %v, %v), want all Indeterminate",
+				a, b, c, s1, s2, s3)
+		}
+	}
+}
+
+func TestPredicatesCircleEdgeIntersectionOrderingInf(t *testing.T) {
+	// Previously prodab - prodcd == ±Inf satisfied |diff| > maxError and
+	// returned ±1 from triageIntersectionOrdering instead of 0.
+	m := PointFromCoords(1, 0, 0)
+	n := PointFromCoords(0, 1, 0)
+	for _, inf := range []float64{math.Inf(1), math.Inf(-1)} {
+		a := Point{r3.Vector{X: inf, Y: 1, Z: 0}}
+		b := Point{r3.Vector{X: 0, Y: 1, Z: 0}}
+		c := Point{r3.Vector{X: 1, Y: 0, Z: 0}}
+		d := Point{r3.Vector{X: 0, Y: 1, Z: 0}}
+		if got := CircleEdgeIntersectionOrdering(a, b, c, d, m, n); got != 0 {
+			t.Errorf("CircleEdgeIntersectionOrdering(%v, %v, %v, %v, %v, %v) = %d, want 0", a, b, c, d, m, n, got)
+		}
+	}
+}
+
 // ---------------------------------- Benchmarks ---------------------------
 
 func benchmarkPoints(n int) []Point {
