@@ -689,6 +689,14 @@ func (s *ShapeIndex) Len() int {
 	return len(s.shapes)
 }
 
+// NumShapeIDs returns the number of distinct shape IDs in this index (one
+// greater than the largest assigned ID). This equals Len() provided that no
+// shapes have been removed; shape IDs are not reused until Reset is called,
+// and Shape(id) returns nil for removed IDs.
+func (s *ShapeIndex) NumShapeIDs() int32 {
+	return s.nextID
+}
+
 // Reset resets the index to its original state.
 func (s *ShapeIndex) Reset() {
 	s.shapes = make(map[int32]Shape)
