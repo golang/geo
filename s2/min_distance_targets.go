@@ -20,45 +20,14 @@ import (
 	"github.com/golang/geo/s1"
 )
 
-// minDistance implements distance interface to find closest distance types.
-type minDistance s1.ChordAngle
-
-func (m minDistance) chordAngle() s1.ChordAngle { return s1.ChordAngle(m) }
-func (m minDistance) zero() distance            { return minDistance(0) }
-func (m minDistance) negative() distance        { return minDistance(s1.NegativeChordAngle) }
-func (m minDistance) infinity() distance        { return minDistance(s1.InfChordAngle()) }
-func (m minDistance) less(other distance) bool  { return m.chordAngle() < other.chordAngle() }
-func (m minDistance) sub(other distance) distance {
-	return minDistance(m.chordAngle() - other.chordAngle())
-}
-func (m minDistance) chordAngleBound() s1.ChordAngle {
-	return m.chordAngle().Expanded(m.chordAngle().MaxAngleError())
-}
-
-// updateDistance updates its own value if the other value is less() than it is,
-// and reports if it updated.
-func (m minDistance) updateDistance(dist distance) (distance, bool) {
-	if dist.less(m) {
-		m = minDistance(dist.chordAngle())
-		return m, true
-	}
-	return m, false
-}
-
-func (m minDistance) fromChordAngle(o s1.ChordAngle) distance {
-	return minDistance(o)
-}
-
 // MinDistanceToPointTarget is a type for computing the minimum distance to a Point.
 type MinDistanceToPointTarget struct {
 	point Point
-	dist  distance
 }
 
 // NewMinDistanceToPointTarget returns a new target for the given Point.
 func NewMinDistanceToPointTarget(point Point) *MinDistanceToPointTarget {
-	m := minDistance(0)
-	return &MinDistanceToPointTarget{point: point, dist: &m}
+	return &MinDistanceToPointTarget{point: point}
 }
 
 func (m *MinDistanceToPointTarget) capBound() Cap {
@@ -97,20 +66,18 @@ func (m *MinDistanceToPointTarget) visitContainingShapes(index *ShapeIndex, v sh
 
 func (m *MinDistanceToPointTarget) setMaxError(maxErr s1.ChordAngle) bool { return false }
 func (m *MinDistanceToPointTarget) maxBruteForceIndexSize() int           { return 30 }
-func (m *MinDistanceToPointTarget) distance() distance                    { return m.dist }
+func (m *MinDistanceToPointTarget) distance() distance                    { return minDistance(0) }
 
 // ----------------------------------------------------------
 
 // MinDistanceToEdgeTarget is a type for computing the minimum distance to an Edge.
 type MinDistanceToEdgeTarget struct {
-	e    Edge
-	dist distance
+	e Edge
 }
 
 // NewMinDistanceToEdgeTarget returns a new target for the given Edge.
 func NewMinDistanceToEdgeTarget(e Edge) *MinDistanceToEdgeTarget {
-	m := minDistance(0)
-	return &MinDistanceToEdgeTarget{e: e, dist: m}
+	return &MinDistanceToEdgeTarget{e: e}
 }
 
 // capBound returns a Cap that bounds the antipode of the target. (This
@@ -154,20 +121,18 @@ func (m *MinDistanceToEdgeTarget) visitContainingShapes(index *ShapeIndex, v sha
 
 func (m *MinDistanceToEdgeTarget) setMaxError(maxErr s1.ChordAngle) bool { return false }
 func (m *MinDistanceToEdgeTarget) maxBruteForceIndexSize() int           { return 30 }
-func (m *MinDistanceToEdgeTarget) distance() distance                    { return m.dist }
+func (m *MinDistanceToEdgeTarget) distance() distance                    { return minDistance(0) }
 
 // ----------------------------------------------------------
 
 // MinDistanceToCellTarget is a type for computing the minimum distance to a Cell.
 type MinDistanceToCellTarget struct {
 	cell Cell
-	dist distance
 }
 
 // NewMinDistanceToCellTarget returns a new target for the given Cell.
 func NewMinDistanceToCellTarget(cell Cell) *MinDistanceToCellTarget {
-	m := minDistance(0)
-	return &MinDistanceToCellTarget{cell: cell, dist: m}
+	return &MinDistanceToCellTarget{cell: cell}
 }
 
 func (m *MinDistanceToCellTarget) capBound() Cap {
@@ -200,7 +165,7 @@ func (m *MinDistanceToCellTarget) visitContainingShapes(index *ShapeIndex, v sha
 }
 func (m *MinDistanceToCellTarget) setMaxError(maxErr s1.ChordAngle) bool { return false }
 func (m *MinDistanceToCellTarget) maxBruteForceIndexSize() int           { return 30 }
-func (m *MinDistanceToCellTarget) distance() distance                    { return m.dist }
+func (m *MinDistanceToCellTarget) distance() distance                    { return minDistance(0) }
 
 // ----------------------------------------------------------
 
@@ -254,15 +219,12 @@ func (m *MinDistanceToCellUnionTarget) distance() distance                    { 
 type MinDistanceToShapeIndexTarget struct {
 	index *ShapeIndex
 	query *EdgeQuery
-	dist  distance
 }
 
 // NewMinDistanceToShapeIndexTarget returns a new target for the given ShapeIndex.
 func NewMinDistanceToShapeIndexTarget(index *ShapeIndex) *MinDistanceToShapeIndexTarget {
-	m := minDistance(0)
 	return &MinDistanceToShapeIndexTarget{
 		index: index,
-		dist:  m,
 		query: NewClosestEdgeQuery(index, NewClosestEdgeQueryOptions()),
 	}
 }
@@ -347,7 +309,7 @@ func (m *MinDistanceToShapeIndexTarget) setMaxError(maxErr s1.ChordAngle) bool {
 	return true
 }
 func (m *MinDistanceToShapeIndexTarget) maxBruteForceIndexSize() int { return 25 }
-func (m *MinDistanceToShapeIndexTarget) distance() distance          { return m.dist }
+func (m *MinDistanceToShapeIndexTarget) distance() distance          { return minDistance(0) }
 func (m *MinDistanceToShapeIndexTarget) setIncludeInteriors(b bool) {
 	m.query.opts.includeInteriors = b
 }

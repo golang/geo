@@ -18,45 +18,91 @@ import (
 	"github.com/golang/geo/s1"
 )
 
-// The distance interface represents a set of common methods used by algorithms
-// that compute distances between various S2 types.
-type distance interface {
-	// chordAngle returns this type as a ChordAngle.
-	chordAngle() s1.ChordAngle
+// distance represents either a minimum or maximum chord-angle distance used by
+// S2 query algorithms (ClosestEdgeQuery, FurthestEdgeQuery, etc.). Using a
+// concrete value type instead of an interface avoids heap boxing allocations
+// on every cell and edge distance comparison.
+type distance struct {
+	val     s1.ChordAngle
+	findMax bool
+}
 
-	// fromChordAngle is used to type convert a ChordAngle to this type.
-	// This is to work around needing to be clever in parts of the code
-	// where a distanceTarget interface method expects distances, but the
-	// user only supplies a ChordAngle, and we need to dynamically cast it
-	// to an appropriate distance interface types.
-	fromChordAngle(o s1.ChordAngle) distance
+func minDistance(val s1.ChordAngle) distance {
+	return distance{val: val}
+}
 
-	// zero returns a zero distance.
-	zero() distance
-	// negative returns a value smaller than any valid value.
-	negative() distance
-	// infinity returns a value larger than any valid value.
-	infinity() distance
+func maxDistance(val s1.ChordAngle) distance {
+	return distance{val: val, findMax: true}
+}
 
-	// less is similar to the Less method in Sort. To get minimum values,
-	// this would be a less than type operation. For maximum, this would
-	// be a greater than type operation.
-	less(other distance) bool
+// chordAngle returns this distance as a ChordAngle.
+func (d distance) chordAngle() s1.ChordAngle { return d.val }
 
-	// sub subtracts the other value from this one and returns the new value.
-	// This is done as a method and not simple mathematical operation to
-	// allow closest and furthest to implement this in opposite ways.
-	sub(other distance) distance
+// fromChordAngle returns a distance of the same polarity (min or max) with the
+// given ChordAngle value.
+func (d distance) fromChordAngle(o s1.ChordAngle) distance {
+	return distance{val: o, findMax: d.findMax}
+}
 
-	// chordAngleBound reports the upper bound on a ChordAngle corresponding
-	// to this distance. For example, if distance measures WGS84 ellipsoid
-	// distance then the corresponding angle needs to be 0.56% larger.
-	chordAngleBound() s1.ChordAngle
+// zero returns the zero distance for this polarity (0 for min, Straight for max).
+func (d distance) zero() distance {
+	if d.findMax {
+		return distance{val: s1.StraightChordAngle, findMax: true}
+	}
+	return distance{val: 0}
+}
 
-	// updateDistance may update the value this distance represents
-	// based on the given input. The updated value and a boolean reporting
-	// if the value was changed are returned.
-	updateDistance(other distance) (distance, bool)
+// negative returns a value smaller than any valid value for this polarity.
+func (d distance) negative() distance {
+	if d.findMax {
+		return distance{val: s1.InfChordAngle(), findMax: true}
+	}
+	return distance{val: s1.NegativeChordAngle}
+}
+
+// infinity returns a value larger than any valid value for this polarity.
+func (d distance) infinity() distance {
+	if d.findMax {
+		return distance{val: s1.NegativeChordAngle, findMax: true}
+	}
+	return distance{val: s1.InfChordAngle()}
+}
+
+// less reports whether d is strictly better than other (smaller for min, larger for max).
+// Both operands must have the same polarity (d.findMax == other.findMax).
+func (d distance) less(other distance) bool {
+	if d.findMax {
+		return d.val > other.val
+	}
+	return d.val < other.val
+}
+
+// sub subtracts the delta carried in other from d in the polarity of d.
+// Note that other holds a raw s1.ChordAngle delta (not a supplementary
+// maxDistance), so min subtracts other.val and max adds other.val.
+func (d distance) sub(other distance) distance {
+	if d.findMax {
+		return distance{val: d.val + other.val, findMax: true}
+	}
+	return distance{val: d.val - other.val}
+}
+
+// chordAngleBound reports the upper bound on a ChordAngle corresponding to d.
+func (d distance) chordAngleBound() s1.ChordAngle {
+	if d.findMax {
+		return s1.StraightChordAngle - d.val
+	}
+	return d.val.Expanded(d.val.MaxAngleError())
+}
+
+// updateDistance updates d if other is strictly better (less) than d, and
+// reports whether the value changed. Both operands must have the same polarity
+// (d.findMax == other.findMax).
+func (d distance) updateDistance(other distance) (distance, bool) {
+	if other.less(d) {
+		return other, true
+	}
+	return d, false
 }
 
 // distanceTarget is an interface that represents a geometric type to which distances
