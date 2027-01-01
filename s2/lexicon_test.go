@@ -17,6 +17,7 @@ package s2
 import (
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -98,6 +99,64 @@ func TestIDSetLexiconSingletonSets(t *testing.T) {
 		if got := lex.idSet(test.want); !reflect.DeepEqual(got, []int32{test.have}) {
 			t.Errorf("lexicon.idSet(%v) = %v, want %v", test.want, got, test.have)
 		}
+	}
+}
+
+func TestSequenceLexiconHashCollision(t *testing.T) {
+	lex := newSequenceLexicon()
+	seq1 := []int32{1, 2}
+	seq2 := []int32{3, 4}
+
+	id1 := lex.add(seq1)
+	if id1 != 0 {
+		t.Fatalf("lex.add(%v) = %d, want 0", seq1, id1)
+	}
+
+	// Simulate a hash collision by pre-seeding seq2's hash bucket with id1.
+	h2 := hashSet(seq2)
+	lex.idSet[h2] = append(lex.idSet[h2], id1)
+
+	id2 := lex.add(seq2)
+	if id2 != 1 {
+		t.Errorf("lex.add(%v) = %d, want 1", seq2, id2)
+	}
+	if got := lex.add(seq2); got != id2 {
+		t.Errorf("second lex.add(%v) = %d, want %d", seq2, got, id2)
+	}
+	if got := lex.size(); got != 2 {
+		t.Errorf("lex.size() = %d, want 2", got)
+	}
+	if got := lex.sequence(id1); !slices.Equal(got, seq1) {
+		t.Errorf("lex.sequence(%d) = %v, want %v", id1, got, seq1)
+	}
+	if got := lex.sequence(id2); !slices.Equal(got, seq2) {
+		t.Errorf("lex.sequence(%d) = %v, want %v", id2, got, seq2)
+	}
+}
+
+func TestIDSetLexiconDuplicateSingletons(t *testing.T) {
+	tests := []struct {
+		have []int32
+		want int32
+	}{
+		{have: []int32{0, 0}, want: 0},
+		{have: []int32{5, 5}, want: 5},
+		{have: []int32{5, 5, 5}, want: 5},
+		{have: []int32{math.MaxInt32, math.MaxInt32}, want: math.MaxInt32},
+	}
+
+	lex := newIDSetLexicon()
+	for _, test := range tests {
+		gotID := lex.add(test.have...)
+		if gotID != test.want {
+			t.Errorf("lex.add(%v) = %d, want %d", test.have, gotID, test.want)
+		}
+		if gotSet := lex.idSet(gotID); !slices.Equal(gotSet, []int32{test.want}) {
+			t.Errorf("lex.idSet(%d) = %v, want [%d]", gotID, gotSet, test.want)
+		}
+	}
+	if got := lex.idSets.size(); got != 0 {
+		t.Errorf("lex.idSets.size() = %d, want 0", got)
 	}
 }
 
